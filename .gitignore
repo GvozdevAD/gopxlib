@@ -1,0 +1,32 @@
+# Build artifacts
+.build/
+dist/
+
+# Copied pxlib headers for local cgo/IDE
+internal/native/include/
+
+# Go
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.out
+coverage.html
+go.work
+go.work.sum
+
+# C/C++ intermediates outside .build
+*.o
+*.a
+*.obj
+
+# OS and editor
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+*~
+docs/
