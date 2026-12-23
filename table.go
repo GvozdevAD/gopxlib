@@ -22,6 +22,7 @@ type Table struct {
 
 // Open opens the Paradox table at path for reading. The file must exist and
 // contain a valid table header. The path must not contain a NUL byte.
+// The file must remain unchanged while open. Its size is captured at Open.
 //
 // Open returns an error that satisfies errors.Is for:
 //   - fs.ErrInvalid when the path is empty or contains a NUL byte;
@@ -54,6 +55,7 @@ func (t *Table) Count() (int, error) {
 //
 // Read returns an error that satisfies errors.Is for:
 //   - ErrOutOfRange when index is negative or at or past Count;
+//   - io.ErrUnexpectedEOF when the record extends past the original file size;
 //   - ErrUnsupported when the table contains a field type this release
 //     cannot decode yet (only Long and Alpha are supported so far);
 //   - ErrClosed once the table has been closed.

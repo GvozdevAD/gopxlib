@@ -14,8 +14,9 @@ import "iter"
 // further rows or errors are produced after it. When the loop body breaks,
 // the generator stops at once and reads no more records.
 //
-// If the table is closed before or during the iteration, the first and only
-// yield carries ErrClosed.
+// If the table is closed before the first read, the only yield carries ErrClosed.
+// If it is closed between rows, the next attempted read yields ErrClosed.
+// Breaking the loop or finishing the last row causes no further reads.
 func (t *Table) Rows() iter.Seq2[Row, error] {
 	return func(yield func(Row, error) bool) {
 		count, err := t.Count()

@@ -483,3 +483,30 @@ func BenchmarkRows(b *testing.B) {
 		b.Fatalf("unexpected sum %d, want %d", sum, 13+87+50)
 	}
 }
+
+func TestRowsCloseThenContinue(t *testing.T) {
+	tbl := openFixture(t, "people.db")
+	var calls int
+	for row, err := range tbl.Rows() {
+		calls++
+		switch calls {
+		case 1:
+			id, ok := row.Get("ID")
+			if err != nil || !ok || id != int32(13) {
+				t.Fatalf("first row: ID=%v, err=%v", id, err)
+			}
+			if err := tbl.Close(); err != nil {
+				t.Fatal(err)
+			}
+		case 2:
+			if !errors.Is(err, gopxlib.ErrClosed) {
+				t.Fatalf("after Close: got %v, want ErrClosed", err)
+			}
+		default:
+			t.Fatal("iteration continued after ErrClosed")
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("got %d calls, want a row and one ErrClosed", calls)
+	}
+}

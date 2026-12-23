@@ -18,6 +18,7 @@ typedef struct gpx_field {
 #define GPX_ERR_MISSING 1
 #define GPX_ERR_UNREADABLE 2
 #define GPX_ERR_OPEN_FAILED 3
+#define GPX_ERR_TRUNCATED 4
 
 // gpx_table_open allocates the table. It returns NULL only when memory is
 // unavailable; otherwise check gpx_table_status() before using the table.
@@ -37,7 +38,8 @@ const gpx_field *gpx_fields_at(const gpx_field *f, int i);
 void gpx_fields_free(gpx_field *f, int n);
 
 /* Reads record recno into a freshly allocated buffer of the table's record
- * size and stores it in *buf. Returns 0 on success, -1 on failure. The
+ * size and stores it in *buf. Returns 0 on success, GPX_ERR_TRUNCATED
+ * if the record exceeds the file size, or -1 on other failures. The
  * buffer belongs to the caller: release it with gpx_record_free. */
 int gpx_table_read_record(const gpx_table *t, int recno, char **buf);
 void gpx_record_free(char *buf);

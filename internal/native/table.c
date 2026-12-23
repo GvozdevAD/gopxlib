@@ -4,13 +4,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <paradox.h>
+#include <stdint.h>
 #ifdef _WIN32
+#include <io.h>
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 struct gpx_table {
     FILE *fp;    // PX_open_fp does not take ownership; we fclose it.
     pxdoc_t *doc; // one PX_delete per PX_new3, even when open fails.
+    int64_t opened_size; // Size of this open file, not a second lookup by path.
     int status;   // GPX_OK once PX_open_fp succeeded.
     int open;     // 1 once open succeeded, so close releases the boot ref.
     char message[512]; // PX_new3 handler context; lives until gpx_table_close.
@@ -33,6 +39,15 @@ static FILE *open_readonly(const char *path) {
     return fp;
 #else
     return fopen(path, "rb");
+#endif
+}
+
+static int64_t opened_file_size(FILE *fp) {
+#ifdef _WIN32
+    return _filelengthi64(_fileno(fp));
+#else
+    struct stat st;
+    return fstat(fileno(fp), &st) == 0 ? st.st_size : -1;
 #endif
 }
 
@@ -76,6 +91,12 @@ gpx_table *gpx_table_open(const char *path) {
         return t;
     }
     t->fp = fp;
+    t->opened_size = opened_file_size(fp);
+    if (t->opened_size < 0) {
+        t->status = GPX_ERR_OPEN_FAILED;
+        snprintf(t->message, sizeof t->message, "cannot determine table size");
+        return t; // The caller releases fp via gpx_table_close.
+    }
     boot();
 
     t->doc = PX_new3(capture, NULL, NULL, NULL, t);
@@ -116,10 +137,11 @@ long gpx_table_num_records(const gpx_table *t) {
 }
 
 int gpx_table_fields(const gpx_table *t, gpx_field **out) {
-    if (!t || !t->doc || !out) {
-        *out = NULL;
+    if (!out)
         return -1;
-    }
+    *out = NULL;
+    if (!t || !t->doc)
+        return -1;
     int n = PX_get_num_fields(t->doc);
     if (n < 0) {
         *out = NULL;
@@ -178,9 +200,17 @@ int gpx_table_read_record(const gpx_table *t, int recno, char **buf) {
     char *data = (char *)malloc((size_t)rsz);
     if (!data)
         return -1;
-    if (PX_get_record(t->doc, recno, data) == NULL) {
+    int deleted = 0;
+    pxdatablockinfo_t info = {0};
+    if (!PX_get_record2(t->doc, recno, data, &deleted, &info)) {
         free(data);
         return -1;
+    }
+    // pxlib zero-fills short block reads. Check the real record position
+    // before decoding, allowing the last complete record to end at EOF.
+    if (info.recordpos < 0 || info.recordpos > t->opened_size - rsz) {
+        free(data);
+        return GPX_ERR_TRUNCATED;
     }
     *buf = data;
     return 0;

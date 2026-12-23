@@ -44,7 +44,7 @@ var kindNames = [...]string{
 
 // String returns the kind name for diagnostics.
 func (k Kind) String() string {
-	if int(k) < len(kindNames) {
+	if k >= 0 && int(k) < len(kindNames) {
 		return kindNames[k]
 	}
 	return "Kind(unknown)"

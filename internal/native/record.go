@@ -8,6 +8,7 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"io"
 )
 
 // Value is one decoded field of a record, fully copied into Go memory.
@@ -57,7 +58,11 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 		}
 		return nil, errors.New("read record: pxlib rejected the call")
 	}
-	if C.gpx_table_read_record(t.c, C.int(index), &buf) != 0 {
+	status := C.gpx_table_read_record(t.c, C.int(index), &buf)
+	if status == C.GPX_ERR_TRUNCATED {
+		return nil, fmt.Errorf("read record %d: %w", index, io.ErrUnexpectedEOF)
+	}
+	if status != 0 {
 		msg := C.GoString(C.gpx_table_message(t.c))
 		if msg != "" {
 			return nil, fmt.Errorf("read record: %s", msg)
@@ -93,7 +98,7 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
 			} else {
 				// Paradox pads Alpha fields with NUL bytes; GoString stops at
-			// the first NUL, so significant spaces are preserved as stored.
+				// the first NUL, so significant spaces are preserved as stored.
 				out = append(out, Value{Name: name, Kind: kind, Alpha: C.GoString(s)})
 				C.gpx_alpha_free(t.c, s)
 			}

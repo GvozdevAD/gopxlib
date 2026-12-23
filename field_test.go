@@ -221,3 +221,9 @@ func TestKindFromCode(t *testing.T) {
 		}
 	}
 }
+
+func TestNegativeKindHasDiagnosticName(t *testing.T) {
+	if got := gopxlib.Kind(-1).String(); got != "Kind(unknown)" {
+		t.Fatalf("Kind(-1).String(): got %q, want Kind(unknown)", got)
+	}
+}
