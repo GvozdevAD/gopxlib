@@ -15,4 +15,6 @@
 //
 // Tables are opened read-only. This release provides Open, Count, Fields,
 // Read, Rows, and Close.
+//
+// gopxlib is licensed under GPL-2.0-or-later. See LICENSE and NOTICE.
 package gopxlib

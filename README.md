@@ -54,3 +54,11 @@ tbl, err := gopxlib.Open("base.db", gopxlib.WithEncoding("cp866"))
 
 tbl, err = gopxlib.Open("base.db", gopxlib.WithFieldNameEncoding("windows-1251"))
 ```
+
+## License
+
+gopxlib is free software under the GNU General Public License, version 2
+or (at your option) any later version. See `LICENSE` and `NOTICE`.
+
+Builds download and link pxlib 0.6.10. That library keeps its own license
+terms, which are recorded in `NOTICE`.
