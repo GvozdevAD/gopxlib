@@ -9,7 +9,10 @@
 //	}
 //	defer table.Close()
 //	count, err := table.Count()
+//	for row, err := range table.Rows() {
+//	    // use row; err ends the loop
+//	}
 //
 // Tables are opened read-only. This release provides Open, Count, Fields,
-// Read, and Close; record iteration arrives in a later release.
+// Read, Rows, and Close.
 package gopxlib
