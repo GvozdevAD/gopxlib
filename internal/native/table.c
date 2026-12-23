@@ -136,6 +136,12 @@ long gpx_table_num_records(const gpx_table *t) {
     return (long)PX_get_num_records(t->doc);
 }
 
+int gpx_table_codepage(const gpx_table *t) {
+    if (!t || !t->doc || !t->doc->px_head)
+        return 0;
+    return (int)t->doc->px_head->px_doscodepage;
+}
+
 int gpx_table_fields(const gpx_table *t, gpx_field **out) {
     if (!out)
         return -1;

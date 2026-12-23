@@ -97,6 +97,16 @@ func (t *Table) Count() (int, error) {
 	return int(n), nil
 }
 
+// CodePage returns the code page stored in the Paradox header
+// (px_doscodepage), or 0 when the header has no usable value.
+func (t *Table) CodePage() (int, error) {
+	n, err := t.query("read code page", func() C.long { return C.long(C.gpx_table_codepage(t.c)) })
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
 // query runs one pxlib query and applies the Go error contract.
 func (t *Table) query(op string, call func() C.long) (C.long, error) {
 	t.mu.Lock()

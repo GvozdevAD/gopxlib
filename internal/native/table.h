@@ -27,6 +27,10 @@ int gpx_table_status(const gpx_table *t);
 const char *gpx_table_message(const gpx_table *t);
 long gpx_table_num_records(const gpx_table *t);
 
+/* Returns the code page (px_doscodepage) stored in the Paradox header,
+ * or 0 when the table has no usable header value. */
+int gpx_table_codepage(const gpx_table *t);
+
 /* Copies the field metadata into a freshly allocated gpx_field array and
  * stores it in *out. Returns the field count (>= 0) or -1 on failure.
  * The array and all names belong to the caller: release them with

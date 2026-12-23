@@ -1,6 +1,10 @@
 package gopxlib
 
-import "github.com/GvozdevAD/gopxlib/internal/native"
+import (
+	"errors"
+
+	"github.com/GvozdevAD/gopxlib/internal/native"
+)
 
 var (
 	// ErrClosed is returned by operations on a closed table.
@@ -15,4 +19,13 @@ var (
 	// ErrUnsupported is returned when the table contains a field type this
 	// release cannot decode yet.
 	ErrUnsupported = native.ErrUnsupported
+
+	// ErrUnknownEncoding is returned by Open when an encoding option names
+	// an encoding this release does not support.
+	ErrUnknownEncoding = errors.New("unknown encoding name")
+
+	// ErrUndecodable is returned when a field name or text field contains a
+	// byte that the selected code page does not map. Reopen the table with
+	// WithEncoding or WithFieldNameEncoding to choose the code page.
+	ErrUndecodable = errors.New("byte is not mapped by the selected code page")
 )

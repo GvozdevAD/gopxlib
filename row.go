@@ -36,19 +36,28 @@ func (r Row) Get(name string) (any, bool) {
 }
 
 // newRow builds a Row from decoded native values, or fails when the table
-// contains a field type this release cannot decode.
-func newRow(index int, vals []native.Value) (Row, error) {
+// contains a field type this release cannot decode or a text field holds a
+// byte the selected code page does not map.
+func (t *Table) newRow(index int, vals []native.Value) (Row, error) {
 	row := Row{values: make([]rowValue, 0, len(vals))}
-	for _, v := range vals {
+	for i, v := range vals {
+		name := v.Name
+		if i < len(t.names) {
+			name = t.names[i]
+		}
 		switch {
 		case v.IsNull:
-			row.values = append(row.values, rowValue{name: v.Name})
+			row.values = append(row.values, rowValue{name: name})
 		case v.Kind == native.KindLong:
-			row.values = append(row.values, rowValue{name: v.Name, value: v.Long})
+			row.values = append(row.values, rowValue{name: name, value: v.Long})
 		case v.Kind == native.KindAlpha:
-			row.values = append(row.values, rowValue{name: v.Name, value: v.Alpha})
+			s, err := t.data.decode([]byte(v.Alpha))
+			if err != nil {
+				return Row{}, fmt.Errorf("record %d: field %q: %w", index, name, err)
+			}
+			row.values = append(row.values, rowValue{name: name, value: s})
 		default:
-			return Row{}, fmt.Errorf("read record %d: field %q has type %s: %w", index, v.Name, v.Kind, ErrUnsupported)
+			return Row{}, fmt.Errorf("read record %d: field %q has type %s: %w", index, name, v.Kind, ErrUnsupported)
 		}
 	}
 	return row, nil

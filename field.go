@@ -85,7 +85,11 @@ func (t *Table) Fields() ([]Field, error) {
 	}
 	out := make([]Field, len(src))
 	for i, v := range src {
-		out[i] = Field{Name: v.Name, Kind: v.Kind, RawType: v.RawType, Size: v.Size, Scale: v.Scale}
+		name := v.Name
+		if i < len(t.names) {
+			name = t.names[i]
+		}
+		out[i] = Field{Name: name, Kind: v.Kind, RawType: v.RawType, Size: v.Size, Scale: v.Scale}
 	}
 	return out, nil
 }
