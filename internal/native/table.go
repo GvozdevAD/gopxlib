@@ -1,0 +1,141 @@
+// Package native isolates pxlib's C API from the public gopxlib package.
+package native
+
+/*
+#cgo CFLAGS: -I${SRCDIR}/include
+#cgo LDFLAGS: -L${SRCDIR}/../../.build/lib
+#cgo px_static LDFLAGS: -lgopx_static
+#cgo !px_static LDFLAGS: -lpx
+#cgo linux darwin LDFLAGS: -lm
+#cgo linux LDFLAGS: -Wl,-rpath,${SRCDIR}/../../.build/lib
+#cgo darwin LDFLAGS: -Wl,-rpath,${SRCDIR}/../../.build/lib
+#include "table.h"
+*/
+import "C"
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"strings"
+	"sync"
+	"unsafe"
+)
+
+var (
+	// ErrClosed is returned by operations on a closed table.
+	ErrClosed = errors.New("table is closed")
+
+	// ErrOpen is returned when a table file cannot be opened for reading.
+	ErrOpen = errors.New("pxlib could not open table")
+
+	// ErrOutOfRange is returned when a record index is outside the table.
+	ErrOutOfRange = errors.New("record index out of range")
+
+	// ErrUnsupported is returned when a field type cannot be decoded yet.
+	ErrUnsupported = errors.New("field type is not supported")
+)
+
+// pxMu serializes every pxlib call and the process-wide PX_boot/PX_shutdown
+// pair, so the C side needs no lock of its own.
+var pxMu sync.Mutex
+
+// Table is one open Paradox table. Its C state is shared, so copying a
+// Table value would share its close state; callers should pass a pointer.
+type Table struct {
+	c *C.gpx_table
+
+	mu     sync.Mutex
+	closed bool
+}
+
+// OpenTable opens path read-only. The path must not contain a NUL byte.
+func OpenTable(path string) (*Table, error) {
+	if path == "" || strings.IndexByte(path, 0) >= 0 {
+		return nil, &os.PathError{Op: "open", Path: path, Err: fs.ErrInvalid}
+	}
+	name := C.CString(path)
+	defer C.free(unsafe.Pointer(name))
+
+	pxMu.Lock()
+	c := C.gpx_table_open(name)
+	status := C.gpx_table_status(c)
+	msg := C.GoString(C.gpx_table_message(c))
+	if c == nil || status != 0 {
+		if c != nil {
+			C.gpx_table_close(c)
+		}
+		pxMu.Unlock()
+		return nil, openError(path, status, msg)
+	}
+	pxMu.Unlock()
+	return &Table{c: c}, nil
+}
+
+func openError(path string, status C.int, msg string) error {
+	switch status {
+	case C.GPX_ERR_MISSING:
+		return &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+	case C.GPX_ERR_UNREADABLE:
+		return &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
+	}
+	if msg != "" {
+		return fmt.Errorf("open %q: %w: %s", path, ErrOpen, msg)
+	}
+	return fmt.Errorf("open %q: %w", path, ErrOpen)
+}
+
+// Count returns the number of records in the table.
+func (t *Table) Count() (int, error) {
+	n, err := t.query("count records", func() C.long { return C.gpx_table_num_records(t.c) })
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// query runs one pxlib query and applies the Go error contract.
+func (t *Table) query(op string, call func() C.long) (C.long, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return 0, fmt.Errorf("%s: %w", op, ErrClosed)
+	}
+	pxMu.Lock()
+	n := call()
+	msg := C.GoString(C.gpx_table_message(t.c))
+	pxMu.Unlock()
+	if n < 0 {
+		if msg != "" {
+			return 0, fmt.Errorf("%s: %s", op, msg)
+		}
+		return 0, errors.New(op + ": pxlib rejected the call")
+	}
+	return n, nil
+}
+
+// Close releases the table's C resources. A second Close returns nil.
+func (t *Table) Close() error {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil
+	}
+	pxMu.Lock()
+	C.gpx_table_close(t.c)
+	pxMu.Unlock()
+	t.c = nil
+	t.closed = true
+	t.mu.Unlock()
+	return nil
+}
+
+// Version reports the pxlib version in use.
+func Version() string {
+	pxMu.Lock()
+	defer pxMu.Unlock()
+	var major, minor, patch C.int
+	C.gpx_libversion(&major, &minor, &patch)
+	return fmt.Sprintf("%d.%d.%d", major, minor, patch)
+}

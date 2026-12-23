@@ -1,0 +1,62 @@
+#ifndef GOPX_TABLE_H
+#define GOPX_TABLE_H
+
+#include <stdlib.h>
+
+typedef struct gpx_table gpx_table;
+
+/* A value copy of one Paradox field, allocated by gpx_table_fields. */
+typedef struct gpx_field {
+    char *name;
+    unsigned char code;
+    int size;
+    int scale;
+} gpx_field;
+
+// Status codes reported by gpx_table_status().
+#define GPX_OK 0
+#define GPX_ERR_MISSING 1
+#define GPX_ERR_UNREADABLE 2
+#define GPX_ERR_OPEN_FAILED 3
+
+// gpx_table_open allocates the table. It returns NULL only when memory is
+// unavailable; otherwise check gpx_table_status() before using the table.
+gpx_table *gpx_table_open(const char *path);
+int gpx_table_status(const gpx_table *t);
+const char *gpx_table_message(const gpx_table *t);
+long gpx_table_num_records(const gpx_table *t);
+
+/* Copies the field metadata into a freshly allocated gpx_field array and
+ * stores it in *out. Returns the field count (>= 0) or -1 on failure.
+ * The array and all names belong to the caller: release them with
+ * gpx_fields_free(arr, n). */
+int gpx_table_fields(const gpx_table *t, gpx_field **out);
+
+const gpx_field *gpx_fields_at(const gpx_field *f, int i);
+
+void gpx_fields_free(gpx_field *f, int n);
+
+/* Reads record recno into a freshly allocated buffer of the table's record
+ * size and stores it in *buf. Returns 0 on success, -1 on failure. The
+ * buffer belongs to the caller: release it with gpx_record_free. */
+int gpx_table_read_record(const gpx_table *t, int recno, char **buf);
+void gpx_record_free(char *buf);
+
+/* Decodes field fieldno of the record stored in buf.
+ *
+ * gpx_field_long: *isnull is set to 1 for a NULL field, otherwise *value
+ * receives the long value.
+ * gpx_field_alpha: *value receives a heap copy without a length (free with
+ * gpx_record_free), or NULL for a NULL field.
+ *
+ * Both return 0 on success and -1 when the field is missing, has another
+ * type, or the record is too short. */
+int gpx_field_long(const gpx_table *t, const char *buf, int fieldno, int *isnull, long *value);
+int gpx_field_alpha(const gpx_table *t, const char *buf, int fieldno, char **value);
+
+// gpx_table_close releases exactly the resources allocated for t. Call it
+// once per successful gpx_table_open, also for a table that failed to open.
+void gpx_table_close(gpx_table *t);
+
+void gpx_libversion(int *major, int *minor, int *patch);
+#endif

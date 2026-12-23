@@ -1,0 +1,277 @@
+#include "table.h"
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <paradox.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+struct gpx_table {
+    FILE *fp;    // PX_open_fp does not take ownership; we fclose it.
+    pxdoc_t *doc; // one PX_delete per PX_new3, even when open fails.
+    int status;   // GPX_OK once PX_open_fp succeeded.
+    int open;     // 1 once open succeeded, so close releases the boot ref.
+    char message[512]; // PX_new3 handler context; lives until gpx_table_close.
+};
+
+static FILE *open_readonly(const char *path) {
+#ifdef _WIN32
+    int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!len) { errno = EINVAL; return NULL; }
+    wchar_t *wide = calloc((size_t)len, sizeof(*wide));
+    if (!wide) { errno = ENOMEM; return NULL; }
+    FILE *fp = NULL;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, len))
+        fp = _wfopen(wide, L"rb");
+    else
+        errno = EINVAL;
+    int saved = errno;
+    free(wide);
+    errno = saved;
+    return fp;
+#else
+    return fopen(path, "rb");
+#endif
+}
+
+static void capture(pxdoc_t *doc, int type, const char *msg, void *data) {
+    (void)doc;
+    gpx_table *t = (gpx_table *)data;
+    if (type != PX_Warning && !t->message[0])
+        snprintf(t->message, sizeof(t->message), "%s", msg);
+}
+
+// PX_boot and PX_shutdown are process-wide. The Go side serializes every
+// pxlib call, so these plain counters need no lock of their own.
+static int booted = 0;
+static int open_docs = 0;
+
+static void boot(void) {
+    if (!booted) {
+        PX_boot();
+        booted = 1;
+    }
+}
+
+static void release(void) {
+    if (open_docs > 0)
+        open_docs--;
+    if (open_docs == 0 && booted) {
+        PX_shutdown();
+        booted = 0;
+    }
+}
+
+gpx_table *gpx_table_open(const char *path) {
+    gpx_table *t = calloc(1, sizeof *t);
+    if (!t)
+        return NULL;
+    t->status = GPX_OK;
+
+    FILE *fp = open_readonly(path);
+    if (!fp) {
+        t->status = errno == ENOENT ? GPX_ERR_MISSING : GPX_ERR_UNREADABLE;
+        return t;
+    }
+    t->fp = fp;
+    boot();
+
+    t->doc = PX_new3(capture, NULL, NULL, NULL, t);
+    if (t->doc && PX_open_fp(t->doc, fp) == 0) {
+        t->open = 1;
+        open_docs++;
+        return t;
+    }
+    if (t->doc)
+        PX_delete(t->doc); // PX_delete calls PX_close.
+    t->doc = NULL;
+    t->status = GPX_ERR_OPEN_FAILED;
+    fclose(fp);
+    t->fp = NULL;
+    if (!t->message[0])
+        snprintf(t->message, sizeof(t->message), "PX_open_fp failed");
+    if (booted && open_docs == 0)
+        release(); // roll back a failed first open
+    return t;
+}
+
+int gpx_table_status(const gpx_table *t) {
+    if (!t)
+        return GPX_ERR_OPEN_FAILED;
+    return t->status;
+}
+
+const char *gpx_table_message(const gpx_table *t) {
+    if (!t)
+        return "";
+    return t->message;
+}
+
+long gpx_table_num_records(const gpx_table *t) {
+    if (!t || !t->doc)
+        return -1;
+    return (long)PX_get_num_records(t->doc);
+}
+
+int gpx_table_fields(const gpx_table *t, gpx_field **out) {
+    if (!t || !t->doc || !out) {
+        *out = NULL;
+        return -1;
+    }
+    int n = PX_get_num_fields(t->doc);
+    if (n < 0) {
+        *out = NULL;
+        return -1;
+    }
+    gpx_field *arr = NULL;
+    if (n > 0) {
+        arr = calloc((size_t)n, sizeof *arr);
+        if (!arr) {
+            *out = NULL;
+            return -1;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        pxfield_t *f = PX_get_field(t->doc, i);
+        if (!f) {
+            gpx_fields_free(arr, i);
+            *out = NULL;
+            return -1;
+        }
+        // px_fname is borrowed from the document; copy it into the snapshot.
+        arr[i].name = f->px_fname ? strdup(f->px_fname) : strdup("");
+        if (!arr[i].name) {
+            gpx_fields_free(arr, i);
+            *out = NULL;
+            return -1;
+        }
+        arr[i].code = (unsigned char)f->px_ftype;
+        arr[i].size = f->px_flen;
+        arr[i].scale = f->px_fdc;
+    }
+    *out = arr;
+    return n;
+}
+
+const gpx_field *gpx_fields_at(const gpx_field *f, int i) {
+    if (!f || i < 0)
+        return NULL;
+    return f + i;
+}
+
+void gpx_fields_free(gpx_field *f, int n) {
+    if (!f)
+        return;
+    for (int i = 0; i < n; i++)
+        free(f[i].name);
+    free(f);
+}
+
+int gpx_table_read_record(const gpx_table *t, int recno, char **buf) {
+    if (!t || !t->doc || !buf)
+        return -1;
+    int rsz = PX_get_recordsize(t->doc);
+    if (rsz <= 0)
+        return -1;
+    char *data = (char *)malloc((size_t)rsz);
+    if (!data)
+        return -1;
+    if (PX_get_record(t->doc, recno, data) == NULL) {
+        free(data);
+        return -1;
+    }
+    *buf = data;
+    return 0;
+}
+
+void gpx_record_free(char *buf) {
+    free(buf);
+}
+
+// Offsets of field fieldno within a record; -1 when the field is missing.
+static int field_span(const gpx_table *t, int fieldno, int *off, int *len, int *ftype) {
+    int n = PX_get_num_fields(t->doc);
+    if (n <= 0 || fieldno < 0 || fieldno >= n)
+        return -1;
+    int o = 0;
+    for (int i = 0; i < n; i++) {
+        pxfield_t *f = PX_get_field(t->doc, i);
+        if (!f || f->px_flen < 0)
+            return -1;
+        if (i == fieldno) {
+            *off = o;
+            *len = f->px_flen;
+            *ftype = f->px_ftype;
+            return 0;
+        }
+        o += f->px_flen;
+    }
+    return -1;
+}
+
+int gpx_field_long(const gpx_table *t, const char *buf, int fieldno, int *isnull, long *value) {
+    int off, len, ftype;
+    if (!t || !t->doc || !buf || !isnull || !value)
+        return -1;
+    if (field_span(t, fieldno, &off, &len, &ftype) < 0)
+        return -1;
+    if (ftype != pxfLong || len != 4 || off + 4 > PX_get_recordsize(t->doc))
+        return -1;
+    long v = 0;
+    int r = PX_get_data_long(t->doc, (char *)buf + off, len, &v);
+    if (r == 0) {
+        *isnull = 1;
+        *value = 0;
+        return 0;
+    }
+    if (r < 0)
+        return -1;
+    *isnull = 0;
+    *value = v;
+    return 0;
+}
+
+int gpx_field_alpha(const gpx_table *t, const char *buf, int fieldno, char **value) {
+    int off, len, ftype;
+    if (!t || !t->doc || !buf || !value)
+        return -1;
+    if (field_span(t, fieldno, &off, &len, &ftype) < 0)
+        return -1;
+    if (ftype != pxfAlpha || len <= 0 || off + len > PX_get_recordsize(t->doc))
+        return -1;
+    char *v;
+    int r = PX_get_data_alpha(t->doc, (char *)buf + off, len, &v);
+    if (r == 0) {
+        *value = NULL;
+        return 0;
+    }
+    *value = NULL;
+    if (r < 0)
+        return -1;
+    *value = v;
+    return 0;
+}
+
+void gpx_table_close(gpx_table *t) {
+    if (!t)
+        return;
+    if (t->doc) {
+        PX_delete(t->doc);
+        t->doc = NULL;
+    }
+    if (t->fp) {
+        fclose(t->fp);
+        t->fp = NULL;
+    }
+    if (t->open)
+        release();
+    free(t);
+}
+
+void gpx_libversion(int *major, int *minor, int *patch) {
+    *major = PX_get_majorversion();
+    *minor = PX_get_minorversion();
+    *patch = PX_get_subminorversion();
+}
