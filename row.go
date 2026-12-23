@@ -24,7 +24,8 @@ type rowValue struct {
 //
 // A NULL field returns (nil, true); a name that is not part of the row
 // returns (nil, false). A Long field returns an int32; an Alpha field
-// returns a string without its trailing padding spaces.
+// returns the stored string: significant spaces are preserved and only the
+// NUL padding is dropped.
 func (r Row) Get(name string) (any, bool) {
 	for _, v := range r.values {
 		if v.name == name {

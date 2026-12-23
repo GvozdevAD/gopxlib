@@ -47,12 +47,16 @@ void gpx_record_free(char *buf);
  * gpx_field_long: *isnull is set to 1 for a NULL field, otherwise *value
  * receives the long value.
  * gpx_field_alpha: *value receives a heap copy without a length (free with
- * gpx_record_free), or NULL for a NULL field.
+ * gpx_alpha_free), or NULL for a NULL field.
  *
  * Both return 0 on success and -1 when the field is missing, has another
  * type, or the record is too short. */
 int gpx_field_long(const gpx_table *t, const char *buf, int fieldno, int *isnull, long *value);
 int gpx_field_alpha(const gpx_table *t, const char *buf, int fieldno, char **value);
+
+/* Releases an alpha string returned by gpx_field_alpha. A NULL pointer is
+ * a no-op. */
+void gpx_alpha_free(const gpx_table *t, char *v);
 
 // gpx_table_close releases exactly the resources allocated for t. Call it
 // once per successful gpx_table_open, also for a table that failed to open.

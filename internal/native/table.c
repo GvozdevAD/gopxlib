@@ -254,6 +254,15 @@ int gpx_field_alpha(const gpx_table *t, const char *buf, int fieldno, char **val
     return 0;
 }
 
+// gpx_alpha_free releases a string returned by gpx_field_alpha. The string
+// is allocated by the pxlib document, so it must be released with the
+// document's own free function. Passing NULL is a no-op.
+void gpx_alpha_free(const gpx_table *t, char *v) {
+    if (t && t->doc && v) {
+        t->doc->free(t->doc, v);
+    }
+}
+
 void gpx_table_close(gpx_table *t) {
     if (!t)
         return;

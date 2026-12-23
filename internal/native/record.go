@@ -8,7 +8,6 @@ import "C"
 import (
 	"errors"
 	"fmt"
-	"strings"
 )
 
 // Value is one decoded field of a record, fully copied into Go memory.
@@ -93,9 +92,10 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 			if s == nil {
 				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
 			} else {
-				// Paradox pads Alpha fields with spaces; keep the value only.
-				out = append(out, Value{Name: name, Kind: kind, Alpha: strings.TrimRight(C.GoString(s), " ")})
-				C.gpx_record_free(s)
+				// Paradox pads Alpha fields with NUL bytes; GoString stops at
+			// the first NUL, so significant spaces are preserved as stored.
+				out = append(out, Value{Name: name, Kind: kind, Alpha: C.GoString(s)})
+				C.gpx_alpha_free(t.c, s)
 			}
 		default:
 			out = append(out, Value{Name: name, Kind: kind})

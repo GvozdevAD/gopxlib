@@ -1,5 +1,5 @@
-// Run only in an empty scratch directory. Creates people.db, empty.db and
-// nulls.db with the C API.
+// Run only in an empty scratch directory. Creates people.db, empty.db,
+// nulls.db and alpha.db with the C API.
 #include <paradox.h>
 #include <string.h>
 
@@ -57,6 +57,21 @@ int main(void) {
     PX_put_data_long(doc, data, 4, -13);
     PX_put_data_alpha(doc, data + 4, 16, "Neg");
     if (PX_put_record(doc, data) < 0) return 17;
+    PX_delete(doc);
+    doc = PX_new();
+    if (!doc) return 18;
+    fields = doc->malloc(doc, sizeof(*fields), "alpha fixture field");
+    if (!fields) return 19;
+    fields[0] = (pxfield_t){PX_strdup(doc, "NAME"), pxfAlpha, 6, 0};
+    if (!fields[0].px_fname) return 20;
+    if (PX_create_file(doc, fields, 1, "alpha.db", pxfFileTypNonIndexDB) < 0) return 21;
+    // Six rows, one per behavior of an Alpha(6) field.
+    const char *alphas[] = {"Ada  ", "  Ada", "   ", "Ada", "", "ABCDEF"};
+    for (int i = 0; i < 6; i++) {
+        char data[6] = {0};
+        PX_put_data_alpha(doc, data, 6, (char *)alphas[i]);
+        if (PX_put_record(doc, data) < 0) return 22;
+    }
     PX_delete(doc);
     PX_shutdown();
     return 0;
