@@ -2,13 +2,15 @@
 package native
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/include
-#cgo LDFLAGS: -L${SRCDIR}/../../.build/lib
+// Make provides target-specific include and library paths. The local
+// fallback is for direct Go commands after preparing the host library.
+#cgo !px_make CFLAGS: -I${SRCDIR}/include
+#cgo !px_make LDFLAGS: -L${SRCDIR}/../../.build/lib
 #cgo px_static LDFLAGS: -lgopx_static
 #cgo !px_static LDFLAGS: -lpx
 #cgo linux darwin LDFLAGS: -lm
-#cgo linux LDFLAGS: -Wl,-rpath,${SRCDIR}/../../.build/lib
-#cgo darwin LDFLAGS: -Wl,-rpath,${SRCDIR}/../../.build/lib
+#cgo linux,!px_make,!px_static LDFLAGS: -Wl,-rpath,${SRCDIR}/../../.build/lib
+#cgo darwin,!px_make,!px_static LDFLAGS: -Wl,-rpath,${SRCDIR}/../../.build/lib
 #include "table.h"
 */
 import "C"

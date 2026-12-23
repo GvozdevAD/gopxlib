@@ -3,7 +3,13 @@ set -eu
 export LC_ALL=C
 os=$1 mode=$2 bin=$3 lib=$4
 case "$os" in
-  linux)   raw=$(readelf -d "$bin"); deps=$(echo "$raw" | awk '/NEEDED/{gsub(/[][]/,"",$NF);print $NF}') ;;
+  linux)
+    raw=$(readelf -d "$bin")
+    if printf '%s\n' "$raw" | grep -Eq '\((RPATH|RUNPATH)\).*[/]\.build/'; then
+      echo "unexpected build directory in library search path: $bin" >&2
+      exit 1
+    fi
+    deps=$(echo "$raw" | awk '/NEEDED/{gsub(/[][]/,"",$NF);print $NF}') ;;
   darwin)  raw=$(otool -L "$bin"); deps=$(echo "$raw" | awk 'NR>1{print $1}') ;;
   windows) raw=$("$OBJDUMP" -p "$bin"); deps=$(echo "$raw" | awk '/DLL Name:/{print $3}') ;;
   *) exit 2 ;;

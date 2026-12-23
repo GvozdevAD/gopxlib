@@ -36,10 +36,10 @@ else
 endif
 ifeq ($(MODE),static)
   SHARED := OFF
-  TAGS := px_static
+  TAGS := px_static,px_make
 else ifeq ($(MODE),dynamic)
   SHARED := ON
-  TAGS :=
+  TAGS := px_make
   ifeq ($(TARGET_OS),linux)
     LINK += -extldflags=-Wl,-rpath,$$ORIGIN
     RUN_ENV := LD_LIBRARY_PATH="$(DIR)/lib"
@@ -81,10 +81,13 @@ native: $(ARCHIVE)
 	  -DARCHIVE="$(ARCHIVE)" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$(CC)" \
 	  -DBUILD_SHARED_LIBS=$(SHARED) $(CMAKE_TARGET)
 	+$(CMAKE) --build "$(DIR)" --target px
+# Only a host build can supply the native fallback for the IDE.
+ifeq ($(TARGET),$(HOST_OS)-$(HOST_ARCH))
 	@mkdir -p "$(CURDIR)/.build/include" "$(CURDIR)/.build/lib" "$(CURDIR)/internal/native/include"
 	cp "$(DIR)/include/"*.h "$(CURDIR)/.build/include/"
 	cp "$(DIR)/include/paradox.h" "$(CURDIR)/internal/native/include/paradox.h"
 	cp "$(DIR)/lib/"* "$(CURDIR)/.build/lib/"
+endif
 
 build: native
 	@mkdir -p "$(OUT)"
