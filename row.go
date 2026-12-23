@@ -1,0 +1,54 @@
+package gopxlib
+
+import (
+	"fmt"
+
+	"github.com/GvozdevAD/gopxlib/internal/native"
+)
+
+// Row is a snapshot of one record. A Row holds decoded Go values and does
+// not reference the Table, so it stays readable after Table.Close. Copying
+// a Row shares its decoded values, which are immutable.
+type Row struct {
+	values []rowValue
+}
+
+// rowValue is one decoded field of a Row. Value is nil for a NULL field.
+type rowValue struct {
+	name  string
+	value any // int32 or string; nil for NULL
+}
+
+// Get returns the value of the field named name and whether the field is
+// part of the row.
+//
+// A NULL field returns (nil, true); a name that is not part of the row
+// returns (nil, false). A Long field returns an int32; an Alpha field
+// returns a string without its trailing padding spaces.
+func (r Row) Get(name string) (any, bool) {
+	for _, v := range r.values {
+		if v.name == name {
+			return v.value, true
+		}
+	}
+	return nil, false
+}
+
+// newRow builds a Row from decoded native values, or fails when the table
+// contains a field type this release cannot decode.
+func newRow(index int, vals []native.Value) (Row, error) {
+	row := Row{values: make([]rowValue, 0, len(vals))}
+	for _, v := range vals {
+		switch {
+		case v.IsNull:
+			row.values = append(row.values, rowValue{name: v.Name})
+		case v.Kind == native.KindLong:
+			row.values = append(row.values, rowValue{name: v.Name, value: v.Long})
+		case v.Kind == native.KindAlpha:
+			row.values = append(row.values, rowValue{name: v.Name, value: v.Alpha})
+		default:
+			return Row{}, fmt.Errorf("read record %d: field %q has type %s: %w", index, v.Name, v.Kind, ErrUnsupported)
+		}
+	}
+	return row, nil
+}
