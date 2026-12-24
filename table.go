@@ -87,7 +87,8 @@ type Table struct {
 // Open returns an error that satisfies errors.Is for:
 //   - fs.ErrInvalid when the path is empty, contains a NUL byte, or an option is nil;
 //   - fs.ErrNotExist when the file is missing;
-//   - ErrOpen when pxlib rejects the file or two decoded field names coincide;
+//   - ErrOpen for a short or inconsistent header, a file rejected by pxlib,
+//     or duplicate decoded field names;
 //   - ErrUnknownEncoding when an option names an unsupported encoding;
 //   - ErrUndecodable when a field name contains a byte the selected code
 //     page does not map.

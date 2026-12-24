@@ -51,6 +51,35 @@ static int64_t opened_file_size(FILE *fp) {
 #endif
 }
 
+// pxlib 0.6.10 get_px_head checks for a negative read result. A file
+// stream can instead return a positive short count. Check the same FILE
+// before PX_boot and PX_open_fp. Keep record truncation checks in Read.
+static const char *check_db_header(FILE *fp, int64_t file_size) {
+    // On-disk TPxHeader and TPxDataHeader in pxlib's src/fileformat.h.
+    enum { base_bytes = 0x58, data_bytes = 0x20, version_offset = 0x39 };
+    unsigned char base[base_bytes];
+    if (file_size < base_bytes)
+        return "truncated Paradox base header";
+    if (fread(base, 1, sizeof base, fp) != sizeof base)
+        return "cannot read Paradox base header";
+
+    const unsigned int declared = base[2] | ((unsigned int)base[3] << 8);
+    const unsigned int version = base[version_offset];
+    unsigned int minimum = base_bytes;
+    // File version IDs 5 through 12 map to Paradox 4.0 through 7.0 in
+    // this reader. Both indexed and non-indexed DBs have an extension.
+    if ((base[4] == pxfFileTypIndexDB || base[4] == pxfFileTypNonIndexDB) &&
+        version >= 5 && version <= 12)
+        minimum += data_bytes;
+    if (declared < minimum)
+        return "declared Paradox header is too small";
+    if (declared > file_size)
+        return "declared Paradox header extends beyond end of file";
+    if (fseek(fp, 0, SEEK_SET) != 0)
+        return "cannot rewind Paradox header";
+    return NULL;
+}
+
 static void capture(pxdoc_t *doc, int type, const char *msg, void *data) {
     (void)doc;
     gpx_table *t = (gpx_table *)data;
@@ -96,6 +125,12 @@ gpx_table *gpx_table_open(const char *path) {
         t->status = GPX_ERR_OPEN_FAILED;
         snprintf(t->message, sizeof t->message, "cannot determine table size");
         return t; // The caller releases fp via gpx_table_close.
+    }
+    const char *header_error = check_db_header(fp, t->opened_size);
+    if (header_error) {
+        t->status = GPX_ERR_OPEN_FAILED;
+        snprintf(t->message, sizeof t->message, "%s", header_error);
+        return t; // gpx_table_close owns fp even if pxlib never started.
     }
     boot();
 
