@@ -69,6 +69,12 @@ func (t *Table) newRow(index int, vals []native.Value) (Row, error) {
 			row.values = append(row.values, rowValue{name: name, value: v.Short})
 		case v.Kind == native.KindNumber || v.Kind == native.KindCurrency:
 			row.values = append(row.values, rowValue{name: name, value: v.Number})
+		case v.Kind == native.KindMemoBLOB, v.Kind == native.KindBLOB:
+			value, err := t.readBlobValue(index, name, v)
+			if err != nil {
+				return Row{}, err
+			}
+			row.values = append(row.values, rowValue{name: name, value: value})
 		case v.Kind == native.KindLogical:
 			row.values = append(row.values, rowValue{name: name, value: v.Logical})
 		case v.Kind == native.KindAlpha:

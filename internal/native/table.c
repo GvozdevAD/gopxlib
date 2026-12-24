@@ -372,6 +372,23 @@ int gpx_field_bytes(const gpx_table *t, const char *buf, int fieldno, void *out,
     return 0;
 }
 
+int gpx_field_blob(const gpx_table *t, const char *buf, int fieldno, void *out, int cap) {
+    int off, flen, ftype;
+    if (!t || !t->doc || !buf || !out || cap <= 0)
+        return -1;
+    if (field_span(t, fieldno, &off, &flen, &ftype) < 0)
+        return -1;
+    // MemoBLOb, BLOb and FmtMemoBLOb store a 10-byte descriptor at the end
+    // of the field (32-bit offset, 32-bit size, 16-bit modification number).
+    // Reject narrower fields and wrong types before copying; the Go side
+    // interprets the descriptor.
+    if ((ftype != pxfMemoBLOb && ftype != pxfBLOb && ftype != pxfFmtMemoBLOb) ||
+        flen < 10 || flen > cap || off + flen > PX_get_recordsize(t->doc))
+        return -1;
+    memcpy(out, buf + off, (size_t)flen);
+    return 0;
+}
+
 int gpx_field_alpha(const gpx_table *t, const char *buf, int fieldno, char **value) {
     int off, len, ftype;
     if (!t || !t->doc || !buf || !value)

@@ -48,8 +48,8 @@ func timeFromMillis(ms int32) (time.Duration, error) {
 	return time.Duration(ms) * time.Millisecond, nil
 }
 
-// timeFromStamp decodes a Timestamp field: an independent count of whole
-// milliseconds from 0001-01-01T00:00:00, encoded as day*86400000+msOfDay.
+// timeFromStamp decodes oneBasedDay*86400000 + millisecondsSinceMidnight.
+// The first supported midnight (0001-01-01) is encoded as 86400000.
 func timeFromStamp(stamp float64) (time.Time, error) {
 	if math.IsNaN(stamp) || math.IsInf(stamp, 0) {
 		return time.Time{}, errTemporalNotNumber

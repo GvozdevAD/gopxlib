@@ -1,8 +1,11 @@
 package gopxlib
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"strings"
 
 	"github.com/GvozdevAD/gopxlib/internal/native"
 )
@@ -18,6 +21,9 @@ type openConfig struct {
 	// fieldNameEncoding selects the code page for field names. Empty
 	// means: use the value text code page.
 	fieldNameEncoding string
+	// blobFile is the explicit MB file for external BLOB values.
+	// Empty means: try the same-stem ".mb" then ".MB" candidate.
+	blobFile string
 }
 
 // WithEncoding selects the code page that decodes Alpha (text) values.
@@ -39,6 +45,19 @@ func WithFieldNameEncoding(name string) Option {
 	return func(c *openConfig) { c.fieldNameEncoding = name }
 }
 
+// WithBlobFile names the MB file that holds external BLOB and Memo
+// values. An explicit path wins over the automatic candidates (the table
+// path with its last extension replaced by ".mb", then ".MB"), and when
+// the explicit file is missing the automatic candidates are NOT tried.
+//
+// The file is opened lazily when the first external value is read; inline
+// values and NULLs never touch it. If the file is missing at that point
+// the read fails with fs.ErrNotExist, and no file is created. The path
+// must not contain a NUL byte; Open reports fs.ErrInvalid for one.
+func WithBlobFile(path string) Option {
+	return func(c *openConfig) { c.blobFile = path }
+}
+
 // Table is an open Paradox table. A Table is safe to share between
 // goroutines. Copying a Table value shares the same underlying resources;
 // closing it through any copy or reference ends access for all of them.
@@ -48,8 +67,11 @@ type Table struct {
 	// names is the decoded field names in on-disk order, resolved once in
 	// Open so that Read does not re-decode or re-check them per record.
 	names []string
-	// data decodes Alpha values.
+	// data decodes Alpha values and Memo (MemoBLOB) text.
 	data codec
+	// blob reads external BLOB/Memo values. Shared behind a pointer so a
+	// copied Table shares the same MB file.
+	blob *blobStore
 }
 
 // Open opens the Paradox table at path for reading. The file must exist and
@@ -80,6 +102,9 @@ func Open(path string, opts ...Option) (*Table, error) {
 
 	// Resolve explicit names first so a typo in an option fails before the
 	// file is touched.
+	if cfg.blobFile != "" && strings.IndexByte(cfg.blobFile, 0) >= 0 {
+		return nil, &os.PathError{Op: "open", Path: cfg.blobFile, Err: fs.ErrInvalid}
+	}
 	var data codec
 	if cfg.encoding != "" {
 		var err error
@@ -134,7 +159,7 @@ func Open(path string, opts ...Option) (*Table, error) {
 		names[i] = name
 	}
 
-	return &Table{t: nt, names: names, data: data}, nil
+	return &Table{t: nt, names: names, data: data, blob: newBlobStore(cfg.blobFile, path)}, nil
 }
 
 // Count returns the number of records in the table.
@@ -171,17 +196,24 @@ func (t *Table) Read(index int) (Row, error) {
 	}
 	vals, err := t.t.ReadRecord(index)
 	if err != nil {
+		if field, ok := errors.AsType[*native.FieldDecodeError](err); ok && field.Column >= 0 && field.Column < len(t.names) {
+			return Row{}, fmt.Errorf("read record %d: field %q: %w", index, t.names[field.Column], err)
+		}
 		return Row{}, err
 	}
 	return t.newRow(index, vals)
 }
 
-// Close releases the table's resources. A second Close returns nil.
+// Close releases the table's resources, including the MB file if it was
+// opened. A second Close returns nil.
 //
 // Operations after Close return ErrClosed.
 func (t *Table) Close() error {
 	if t == nil || t.t == nil {
 		return nil
+	}
+	if t.blob != nil {
+		t.blob.close()
 	}
 	return t.t.Close()
 }

@@ -27,6 +27,19 @@ type Value struct {
 	Scale   int    // field scale (px_fdc), meaningful for BCD
 	BCD     []byte // raw 17 BCD bytes, when Kind == KindBCD and !IsNull
 	Bytes   []byte // raw bytes, when Kind == KindBytes
+	Blob    []byte // raw field (value prefix + descriptor), when Kind is a BLOB kind
+}
+
+// FieldDecodeError describes a rejected column by position. Its name must
+// come from the table's decoded schema, which lives in the public package.
+type FieldDecodeError struct {
+	Column int
+	Kind   Kind
+	Size   int
+}
+
+func (e *FieldDecodeError) Error() string {
+	return fmt.Sprintf("cannot decode %s field of width %d bytes", e.Kind, e.Size)
 }
 
 // ReadRecord decodes record index into Go-owned values in on-disk field
@@ -89,7 +102,7 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 			var isnull C.int
 			var v C.long
 			if C.gpx_field_long(t.c, buf, i, &isnull, &v) != 0 {
-				return nil, fmt.Errorf("read record: decode field %q as %s", name, kind)
+				return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: int(f.size)}
 			}
 			if isnull != 0 {
 				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
@@ -100,7 +113,7 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 			var isnull C.int
 			var v C.short
 			if C.gpx_field_short(t.c, buf, i, &isnull, &v) != 0 {
-				return nil, fmt.Errorf("read record: decode field %q as Short", name)
+				return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: int(f.size)}
 			}
 			if isnull != 0 {
 				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
@@ -111,7 +124,7 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 			var isnull C.int
 			var v C.double
 			if C.gpx_field_double(t.c, buf, i, &isnull, &v) != 0 {
-				return nil, fmt.Errorf("read record: decode field %q as %s", name, kind)
+				return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: int(f.size)}
 			}
 			if isnull != 0 {
 				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
@@ -122,7 +135,7 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 			var isnull C.int
 			var v C.char
 			if C.gpx_field_byte(t.c, buf, i, &isnull, &v) != 0 {
-				return nil, fmt.Errorf("read record: decode field %q as Logical", name)
+				return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: int(f.size)}
 			}
 			if isnull != 0 {
 				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
@@ -132,7 +145,7 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 		case KindAlpha:
 			var s *C.char
 			if C.gpx_field_alpha(t.c, buf, i, &s) != 0 {
-				return nil, fmt.Errorf("read record: decode field %q as Alpha", name)
+				return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: int(f.size)}
 			}
 			if s == nil {
 				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
@@ -145,7 +158,7 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 		case KindBCD:
 			var raw [17]byte
 			if C.gpx_field_bcd(t.c, buf, i, unsafe.Pointer(&raw[0])) != 0 {
-				return nil, fmt.Errorf("read record: decode field %q as BCD", name)
+				return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: int(f.size)}
 			}
 			if raw[0] == 0 {
 				// PX_get_data_bcd (pxlib 0.6.10, line 3594) treats a field as
@@ -159,12 +172,22 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 				copy(bcd, raw[:])
 				out = append(out, Value{Name: name, Kind: kind, Scale: int(f.scale), BCD: bcd})
 			}
+		case KindMemoBLOB, KindBLOB, KindFmtMemoBLOB:
+			// Copy the whole field (value prefix plus the trailing 10-byte
+			// descriptor) into Go memory before the C buffer is released; the
+			// public package interprets the descriptor.
+			size := int(f.size)
+			raw := make([]byte, size)
+			if C.gpx_field_blob(t.c, buf, i, unsafe.Pointer(&raw[0]), C.int(size)) != 0 {
+				return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: int(f.size)}
+			}
+			out = append(out, Value{Name: name, Kind: kind, Blob: raw})
 		case KindBytes:
 			size := int(f.size)
 			raw := make([]byte, size)
 			if size > 0 {
 				if C.gpx_field_bytes(t.c, buf, i, unsafe.Pointer(&raw[0]), C.int(size), nil) != 0 {
-					return nil, fmt.Errorf("read record: decode field %q as Bytes", name)
+					return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: int(f.size)}
 				}
 			}
 			// A full copy of the fixed-width field, including an all-zero or

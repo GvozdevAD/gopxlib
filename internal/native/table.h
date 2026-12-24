@@ -63,11 +63,15 @@ void gpx_record_free(char *buf);
  * gpx_field_double: *isnull is set to 1 for a NULL field, otherwise *value
  * receives the double. Accepts Number, Currency and Timestamp fields; all
  * three are 8-byte IEEE-754 doubles decoded by PX_get_data_double (a
- * Timestamp is one double holding whole milliseconds from 0001-01-01).
+ * Timestamp stores oneBasedDay * 86400000 + millisecondsSinceMidnight).
  * gpx_field_bcd: copies the 17 raw bytes of a BCD field into the caller's
  * buffer (the Go side decodes the digits and scale).
  * gpx_field_bytes: copies the raw bytes of a Bytes field into the caller's
  * buffer; *len receives the number of bytes copied.
+ * gpx_field_blob: copies the raw bytes of a MemoBLOb, BLOb or FmtMemoBLOb
+ * field (value prefix plus the trailing 10-byte descriptor) into the
+ * caller's buffer. The field must be at least 10 bytes wide; the Go side
+ * interprets the descriptor.
  * gpx_field_alpha: *value receives a heap copy without a length (free with
  * gpx_alpha_free), or NULL for a NULL field.
  *
@@ -79,6 +83,7 @@ int gpx_field_byte(const gpx_table *t, const char *buf, int fieldno, int *isnull
 int gpx_field_double(const gpx_table *t, const char *buf, int fieldno, int *isnull, double *value);
 int gpx_field_bcd(const gpx_table *t, const char *buf, int fieldno, void *out17);
 int gpx_field_bytes(const gpx_table *t, const char *buf, int fieldno, void *out, int cap, int *len);
+int gpx_field_blob(const gpx_table *t, const char *buf, int fieldno, void *out, int cap);
 int gpx_field_alpha(const gpx_table *t, const char *buf, int fieldno, char **value);
 
 /* Releases an alpha string returned by gpx_field_alpha. A NULL pointer is

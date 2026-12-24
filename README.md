@@ -14,12 +14,43 @@ Read Paradox `.db` files from Go. gopxlib uses [pxlib](https://pxlib.sourceforge
 | Currency | `float64` |
 | BCD | `string` with exactly `Field.Scale` fractional digits |
 | Bytes | `[]byte` of length `Field.Size` |
+| Memo | UTF-8 `string` via the data encoding |
+| BLOB | `[]byte` of the stored value |
 | Date | `time.Time` at midnight UTC |
 | Time | `time.Duration` (milliseconds since midnight) |
 | Timestamp | `time.Time` with millisecond precision, UTC |
 
-`Fields()` also reports other field types. Reading a record that contains an
-unsupported type returns `ErrUnsupported`.
+Graphic, OLE, and formatted memo fields are reported by `Fields()` but
+return `ErrUnsupported` when a record read reaches them.
+
+## Memo and BLOB
+
+Memo fields return a UTF-8 `string` decoded with the data encoding, exactly
+like Alpha values: trailing spaces, CRLF, and embedded NUL bytes are
+preserved, and an unmapped byte makes the read fail with `ErrUndecodable`.
+BLOB fields return `[]byte`; every `Get` call returns an independent copy of
+the full stored value.
+
+Values may be stored inline in the record or externally in a `.mb` (or
+`.MB`) file. Inline values and NULLs need no `.mb` file. When the first
+external value is read, gopxlib opens the `.mb` file. By default it tries the
+table path with its last extension replaced by `.mb`, then `.MB`. Use
+`WithBlobFile` to name the file explicitly: a non-empty explicit path wins
+over the automatic candidates, and if that file is missing the automatic
+candidates are not tried. A missing file makes that read fail with
+`fs.ErrNotExist`; no file is created. A NUL byte in the explicit path makes
+`Open` fail with `fs.ErrInvalid`.
+
+```go
+tbl, err := gopxlib.Open("Snapshot.2026.db", gopxlib.WithBlobFile("related-data.mb"))
+if err != nil {
+	return err
+}
+defer tbl.Close()
+```
+
+The `.mb` file is opened lazily, shared by a copied `Table`, and closed by
+`Close`. A `Row` snapshot stays usable after the table is closed.
 
 ## Quick start
 
@@ -35,7 +66,9 @@ go run ./cmd/pxprobe testdata/people.db
 ```
 
 The probe prints the field and record counts, then each record as a
-vertical list of field names and values.
+vertical list of field names and values. The probe quotes text containing
+control characters, surrounding whitespace, an initial double quote, the
+empty string, or the literal `NULL`. An unquoted `NULL` denotes a null field.
 
 On the first run, `make check` downloads pxlib, verifies its checksum, and
 prepares the C headers and libraries. It runs a smoke test, `go vet`, and the
@@ -133,13 +166,15 @@ fixed-width field, including leading and trailing zeros. An all-zero field
 returns a slice of zeros. The reader cannot distinguish that byte pattern
 from a binary NULL stored in the same form.
 
-Date, Time, and Timestamp are decoded to UTC and are not converted to the
-local timezone. A Date is the calendar day at midnight UTC. A Time is the
-millisecond offset from midnight as a `time.Duration` (0 to 86_399_999). A
-Timestamp is a `time.Time` with millisecond precision. Midnight
-(`time.Duration(0)`) and the first day (`time.Time{}`) are values, not NULL;
-a NULL field still returns `(nil, true)`. Out-of-range or fractional values
-are a read error (not `ErrUnsupported`) and stop a `Rows()` iteration.
+Date and Timestamp preserve the calendar values from the file in UTC,
+independent of the system time zone. Supported years range from 0001 to
+9999. Date uses midnight. Timestamp has millisecond precision. Time is a
+duration since midnight with no time zone. Its `Milliseconds()` value
+ranges from 0 to 86,399,999.
+
+Midnight (`time.Duration(0)`) and the first day (`time.Time{}`) are values.
+A NULL field returns `(nil, true)`. Invalid temporal values, including
+fractional milliseconds, cause a read error and stop iteration.
 
 ## Inspect the schema
 
