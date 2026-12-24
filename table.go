@@ -148,16 +148,16 @@ func (t *Table) Count() (int, error) {
 }
 
 // Read returns a snapshot of the record at index (zero-based, in file
-// order).
+// order). See [Row.Get] for how to distinguish a NULL value from a
+// missing field.
 //
-// Read returns an error that satisfies errors.Is for:
-//   - ErrOutOfRange when index is negative or at or past Count;
-//   - io.ErrUnexpectedEOF when the record extends past the original file size;
-//   - ErrUnsupported when the table contains a field type this release
-//     cannot decode yet (only Long and Alpha are supported so far);
-//   - ErrUndecodable when a text field contains a byte the selected code
-//     page does not map;
-//   - ErrClosed once the table has been closed.
+// Use errors.Is to identify errors returned by Read.
+//
+//   - ErrOutOfRange means index is negative or at least the record count.
+//   - io.ErrUnexpectedEOF means the record extends past the original file size.
+//   - ErrUnsupported means the reader cannot decode a field type in the table.
+//   - ErrUndecodable means a text value contains an unmapped byte.
+//   - ErrClosed means the table has been closed.
 func (t *Table) Read(index int) (Row, error) {
 	if t == nil || t.t == nil {
 		return Row{}, ErrClosed

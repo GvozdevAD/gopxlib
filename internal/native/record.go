@@ -12,14 +12,17 @@ import (
 )
 
 // Value is one decoded field of a record, fully copied into Go memory.
-// Kind tells the caller which of Long/Alpha holds the value; fields of a
-// type this release cannot decode keep IsNull false and zero values.
+// Kind tells the caller which value field holds the value; fields of a type
+// this release cannot decode keep IsNull false and zero values.
 type Value struct {
-	Name   string
-	Kind   Kind
-	IsNull bool
-	Long   int32
-	Alpha  string
+	Name    string
+	Kind    Kind
+	IsNull  bool
+	Long    int32
+	Short   int16
+	Number  float64
+	Logical bool
+	Alpha   string
 }
 
 // ReadRecord decodes record index into Go-owned values in on-disk field
@@ -78,16 +81,49 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 		name := C.GoString(f.name)
 		kind := KindFromCode(byte(f.code))
 		switch kind {
-		case KindLong:
+		case KindLong, KindAutoInc:
 			var isnull C.int
 			var v C.long
 			if C.gpx_field_long(t.c, buf, i, &isnull, &v) != 0 {
-				return nil, fmt.Errorf("read record: decode field %q as Long", name)
+				return nil, fmt.Errorf("read record: decode field %q as %s", name, kind)
 			}
 			if isnull != 0 {
 				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
 			} else {
 				out = append(out, Value{Name: name, Kind: kind, Long: int32(v)})
+			}
+		case KindShort:
+			var isnull C.int
+			var v C.short
+			if C.gpx_field_short(t.c, buf, i, &isnull, &v) != 0 {
+				return nil, fmt.Errorf("read record: decode field %q as Short", name)
+			}
+			if isnull != 0 {
+				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
+			} else {
+				out = append(out, Value{Name: name, Kind: kind, Short: int16(v)})
+			}
+		case KindNumber:
+			var isnull C.int
+			var v C.double
+			if C.gpx_field_double(t.c, buf, i, &isnull, &v) != 0 {
+				return nil, fmt.Errorf("read record: decode field %q as Number", name)
+			}
+			if isnull != 0 {
+				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
+			} else {
+				out = append(out, Value{Name: name, Kind: kind, Number: float64(v)})
+			}
+		case KindLogical:
+			var isnull C.int
+			var v C.char
+			if C.gpx_field_byte(t.c, buf, i, &isnull, &v) != 0 {
+				return nil, fmt.Errorf("read record: decode field %q as Logical", name)
+			}
+			if isnull != 0 {
+				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
+			} else {
+				out = append(out, Value{Name: name, Kind: kind, Logical: v != 0})
 			}
 		case KindAlpha:
 			var s *C.char

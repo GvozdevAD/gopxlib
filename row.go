@@ -16,16 +16,17 @@ type Row struct {
 // rowValue is one decoded field of a Row. Value is nil for a NULL field.
 type rowValue struct {
 	name  string
-	value any // int32 or string; nil for NULL
+	value any // int32, int16, float64, bool or string; nil for NULL
 }
 
 // Get returns the value of the field named name and whether the field is
 // part of the row.
 //
 // A NULL field returns (nil, true); a name that is not part of the row
-// returns (nil, false). A Long field returns an int32; an Alpha field
-// returns the stored string: significant spaces are preserved and only the
-// NUL padding is dropped.
+// returns (nil, false). A Long or AutoInc field returns an int32, a Short
+// field returns an int16, a Number field returns a float64, a Logical field
+// returns a bool, and an Alpha field returns the stored string: significant
+// spaces are preserved and only the NUL padding is dropped.
 func (r Row) Get(name string) (any, bool) {
 	for _, v := range r.values {
 		if v.name == name {
@@ -48,8 +49,14 @@ func (t *Table) newRow(index int, vals []native.Value) (Row, error) {
 		switch {
 		case v.IsNull:
 			row.values = append(row.values, rowValue{name: name})
-		case v.Kind == native.KindLong:
+		case v.Kind == native.KindLong, v.Kind == native.KindAutoInc:
 			row.values = append(row.values, rowValue{name: name, value: v.Long})
+		case v.Kind == native.KindShort:
+			row.values = append(row.values, rowValue{name: name, value: v.Short})
+		case v.Kind == native.KindNumber:
+			row.values = append(row.values, rowValue{name: name, value: v.Number})
+		case v.Kind == native.KindLogical:
+			row.values = append(row.values, rowValue{name: name, value: v.Logical})
 		case v.Kind == native.KindAlpha:
 			s, err := t.data.decode(v.Alpha)
 			if err != nil {

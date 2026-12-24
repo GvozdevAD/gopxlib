@@ -253,10 +253,77 @@ int gpx_field_long(const gpx_table *t, const char *buf, int fieldno, int *isnull
         return -1;
     if (field_span(t, fieldno, &off, &len, &ftype) < 0)
         return -1;
-    if (ftype != pxfLong || len != 4 || off + 4 > PX_get_recordsize(t->doc))
+    // Long and AutoInc are both 4-byte integers decoded by PX_get_data_long.
+    if ((ftype != pxfLong && ftype != pxfAutoInc) || len != 4 || off + 4 > PX_get_recordsize(t->doc))
         return -1;
     long v = 0;
     int r = PX_get_data_long(t->doc, (char *)buf + off, len, &v);
+    if (r == 0) {
+        *isnull = 1;
+        *value = 0;
+        return 0;
+    }
+    if (r < 0)
+        return -1;
+    *isnull = 0;
+    *value = v;
+    return 0;
+}
+
+int gpx_field_short(const gpx_table *t, const char *buf, int fieldno, int *isnull, short int *value) {
+    int off, len, ftype;
+    if (!t || !t->doc || !buf || !isnull || !value)
+        return -1;
+    if (field_span(t, fieldno, &off, &len, &ftype) < 0)
+        return -1;
+    if (ftype != pxfShort || len != 2 || off + 2 > PX_get_recordsize(t->doc))
+        return -1;
+    short int v = 0;
+    int r = PX_get_data_short(t->doc, (char *)buf + off, len, &v);
+    if (r == 0) {
+        *isnull = 1;
+        *value = 0;
+        return 0;
+    }
+    if (r < 0)
+        return -1;
+    *isnull = 0;
+    *value = v;
+    return 0;
+}
+
+int gpx_field_byte(const gpx_table *t, const char *buf, int fieldno, int *isnull, char *value) {
+    int off, len, ftype;
+    if (!t || !t->doc || !buf || !isnull || !value)
+        return -1;
+    if (field_span(t, fieldno, &off, &len, &ftype) < 0)
+        return -1;
+    if (ftype != pxfLogical || len != 1 || off + 1 > PX_get_recordsize(t->doc))
+        return -1;
+    char v = 0;
+    int r = PX_get_data_byte(t->doc, (char *)buf + off, len, &v);
+    if (r == 0) {
+        *isnull = 1;
+        *value = 0;
+        return 0;
+    }
+    if (r < 0)
+        return -1;
+    *isnull = 0;
+    *value = v;
+    return 0;
+}
+
+int gpx_field_double(const gpx_table *t, const char *buf, int fieldno, int *isnull, double *value) {
+    int off, len, ftype;
+    if (!t || !t->doc || !buf || !isnull || !value)
+        return -1;
+    if (field_span(t, fieldno, &off, &len, &ftype) < 0)
+        return -1;
+    if (ftype != pxfNumber || len != 8 || off + 8 > PX_get_recordsize(t->doc))
+        return -1;
+    double v = 0;
+    int r = PX_get_data_double(t->doc, (char *)buf + off, len, &v);
     if (r == 0) {
         *isnull = 1;
         *value = 0;

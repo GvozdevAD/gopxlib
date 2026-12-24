@@ -48,16 +48,28 @@ void gpx_fields_free(gpx_field *f, int n);
 int gpx_table_read_record(const gpx_table *t, int recno, char **buf);
 void gpx_record_free(char *buf);
 
-/* Decodes field fieldno of the record stored in buf.
+/* Decodes field fieldno of the record stored in buf. Each helper checks
+ * the field's type, length and position against the table before touching
+ * pxlib, so a mismatched field fails without a C call.
  *
  * gpx_field_long: *isnull is set to 1 for a NULL field, otherwise *value
- * receives the long value.
+ * receives the 32-bit value. Accepts Long and AutoInc fields; both are
+ * 4-byte integers decoded by PX_get_data_long.
+ * gpx_field_short: *isnull is set to 1 for a NULL field, otherwise *value
+ * receives the 16-bit value.
+ * gpx_field_byte: *isnull is set to 1 for a NULL field, otherwise *value
+ * receives the decoded byte (0 for a false Logical, nonzero for true).
+ * gpx_field_double: *isnull is set to 1 for a NULL field, otherwise *value
+ * receives the double.
  * gpx_field_alpha: *value receives a heap copy without a length (free with
  * gpx_alpha_free), or NULL for a NULL field.
  *
- * Both return 0 on success and -1 when the field is missing, has another
+ * All return 0 on success and -1 when the field is missing, has another
  * type, or the record is too short. */
 int gpx_field_long(const gpx_table *t, const char *buf, int fieldno, int *isnull, long *value);
+int gpx_field_short(const gpx_table *t, const char *buf, int fieldno, int *isnull, short int *value);
+int gpx_field_byte(const gpx_table *t, const char *buf, int fieldno, int *isnull, char *value);
+int gpx_field_double(const gpx_table *t, const char *buf, int fieldno, int *isnull, double *value);
 int gpx_field_alpha(const gpx_table *t, const char *buf, int fieldno, char **value);
 
 /* Releases an alpha string returned by gpx_field_alpha. A NULL pointer is

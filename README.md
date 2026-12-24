@@ -5,8 +5,12 @@ Read Paradox `.db` files from Go. gopxlib uses [pxlib](https://pxlib.sourceforge
 
 | Paradox field | Go value |
 | --- | --- |
-| Long | `int32` |
 | Alpha | UTF-8 `string` |
+| Short | `int16` |
+| Long | `int32` |
+| AutoInc | `int32` |
+| Logical | `bool` |
+| Number | `float64` |
 
 `Fields()` also reports other field types. Reading a record that contains an
 unsupported type returns `ErrUnsupported`.
@@ -107,6 +111,10 @@ whether the field exists.
 | Present with a value | `(value, true)` |
 | Present and NULL | `(nil, true)` |
 | Unknown name | `(nil, false)` |
+
+Numeric zero and logical `false` are values. For example, a Logical field
+containing `false` returns `(false, true)`, while a NULL field returns
+`(nil, true)`. An AutoInc field returns the value stored in the record.
 
 ## Inspect the schema
 
