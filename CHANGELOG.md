@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to gopxlib are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Read-only access to Paradox tables, including field metadata and record counts.
+- Random access with `Table.Read` and lazy iteration with `Table.Rows`.
+  Row snapshots remain usable after the table is closed.
+- Support for 14 Paradox field types, including BCD values that preserve
+  decimal precision and timestamps with millisecond precision.
+- Decoding of CP850, CP866, Windows-1251, and Windows-1252 text to UTF-8.
+  Field names and values can use different encodings.
+- Reading of inline Memo and BLOB values and external values stored in
+  companion `.mb` files. Use `WithBlobFile` to specify a custom path.
+- Static and dynamic linking with pxlib 0.6.10 via cgo.
+- The `pxprobe` command for inspecting tables from the terminal.
+
+[Unreleased]: https://github.com/GvozdevAD/gopxlib/commits/develop/
