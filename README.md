@@ -1,7 +1,9 @@
 # gopxlib
 
 Read Paradox `.db` files from Go. gopxlib uses [pxlib](https://pxlib.sourceforge.net/)
-0.6.10 through cgo and opens tables read-only.
+0.6.10 through cgo and opens tables read-only. The write interface
+(`WithWrite`, `Insert`, `Update`, `Delete`) is present in this release
+but validates input only; see [Writing](#writing-validation-only).
 
 | Paradox field | Go value |
 | --- | --- |
@@ -53,6 +55,38 @@ defer tbl.Close()
 
 The `.mb` file is opened lazily, shared by a copied `Table`, and closed by
 `Close`. A `Row` snapshot stays usable after the table is closed.
+
+## Writing (validation only)
+
+`WithWrite` opens the table for writing and enables the write interface.
+This release validates the input fully but does not write yet: `Insert`,
+`Update`, and `Delete` return `ErrUnsupported` for a fully valid request,
+and the table file is byte-identical to before the call.
+
+- A table opened without `WithWrite` returns `ErrReadOnly` from all
+  three operations.
+- `WithWrite` accepts only plain data tables with the verified field set
+  (Alpha, Short, Long, AutoInc, Logical, Number, Currency, BCD, Bytes,
+  Date, Time, Timestamp). Index files and tables with BLOB, Memo or
+  unknown fields fail `Open` with `ErrUnsupported`. A file the OS denies
+  for writing fails with `fs.ErrPermission`.
+- `Insert(values...)` takes exactly one value per field in on-disk order;
+  `nil` means NULL. Omitting or adding values is an error — there are no
+  hidden defaults.
+- `Update(index, changes)` takes only the changed fields; `nil` sets NULL
+  and a field without a key keeps its stored value. Unknown names and an
+  empty change set are errors.
+- `Delete(index)` validates the index against `Count`.
+
+Values are strictly typed to the field kind, the same types `Row.Get`
+returns. Alpha text is length-checked after encoding with the data codec;
+a rune the code page cannot map fails with `ErrUndecodable`. BCD strings
+must be plain decimals with exactly `Field.Scale` fractional digits and
+at most 32 digits total. Numbers must be finite. Date and Timestamp
+values must be UTC with millisecond precision inside 0001-01-01 through
+9999-12-31, Time must be whole milliseconds from midnight, and Bytes
+slices must be exactly `Field.Size` bytes long. Failures wrap
+`ErrInvalidValue` (or `ErrUndecodable`).
 
 ## Quick start
 
@@ -298,6 +332,8 @@ links with `otool`/`readelf`.
 ## Compatibility
 
 - Read-only access to unencrypted Paradox tables, as supported by pxlib 0.6.10.
+- Writing: `WithWrite` input validation only; `Insert`, `Update` and
+  `Delete` report `ErrUnsupported` and leave the file unchanged.
 - Field types: see the table at the top of this file. Graphic, OLE, and
   formatted memo fields are reported by `Fields()` but return
   `ErrUnsupported` on read.

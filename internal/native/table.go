@@ -35,7 +35,8 @@ var (
 	// ErrOutOfRange is returned when a record index is outside the table.
 	ErrOutOfRange = errors.New("record index out of range")
 
-	// ErrUnsupported is returned when a field type cannot be decoded yet.
+	// ErrUnsupported is returned when a field type cannot be decoded or an
+	// operation is not implemented in this release yet.
 	ErrUnsupported = errors.New("field type is not supported")
 )
 
@@ -54,6 +55,16 @@ type Table struct {
 
 // OpenTable opens path read-only. The path must not contain a NUL byte.
 func OpenTable(path string) (*Table, error) {
+	return openTable(path, false)
+}
+
+// OpenTableForWrite opens path for reading and writing. A file the OS
+// denies for writing returns an error wrapping fs.ErrPermission.
+func OpenTableForWrite(path string) (*Table, error) {
+	return openTable(path, true)
+}
+
+func openTable(path string, write bool) (*Table, error) {
 	if path == "" || strings.IndexByte(path, 0) >= 0 {
 		return nil, &os.PathError{Op: "open", Path: path, Err: fs.ErrInvalid}
 	}
@@ -61,7 +72,12 @@ func OpenTable(path string) (*Table, error) {
 	defer C.free(unsafe.Pointer(name))
 
 	pxMu.Lock()
-	c := C.gpx_table_open(name)
+	var c *C.gpx_table
+	if write {
+		c = C.gpx_table_open_for_write(name)
+	} else {
+		c = C.gpx_table_open(name)
+	}
 	status := C.gpx_table_status(c)
 	msg := C.GoString(C.gpx_table_message(c))
 	if c == nil || status != 0 {
@@ -79,7 +95,7 @@ func openError(path string, status C.int, msg string) error {
 	switch status {
 	case C.GPX_ERR_MISSING:
 		return &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
-	case C.GPX_ERR_UNREADABLE:
+	case C.GPX_ERR_UNREADABLE, C.GPX_ERR_NOT_WRITABLE:
 		return &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
 	}
 	if msg != "" {
@@ -101,6 +117,15 @@ func (t *Table) Count() (int, error) {
 // (px_doscodepage), or 0 when the header has no usable value.
 func (t *Table) CodePage() (int, error) {
 	n, err := t.query("read code page", func() C.long { return C.long(C.gpx_table_codepage(t.c)) })
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// FileType returns the Paradox file type code (px_filetype; see paradox.h).
+func (t *Table) FileType() (int, error) {
+	n, err := t.query("read file type", func() C.long { return C.long(C.gpx_table_filetype(t.c)) })
 	if err != nil {
 		return 0, err
 	}

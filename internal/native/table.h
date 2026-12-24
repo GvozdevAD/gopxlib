@@ -20,10 +20,16 @@ typedef struct gpx_field {
 #define GPX_ERR_OPEN_FAILED 3
 #define GPX_ERR_TRUNCATED 4
 #define GPX_ERR_ENCRYPTED_BLOB 5
+#define GPX_ERR_NOT_WRITABLE 6
 
 // gpx_table_open allocates the table. It returns NULL only when memory is
 // unavailable; otherwise check gpx_table_status() before using the table.
 gpx_table *gpx_table_open(const char *path);
+
+/* Opens the table for reading and writing (stream mode rb+). A file the
+ * OS refuses for writing reports GPX_ERR_NOT_WRITABLE. */
+gpx_table *gpx_table_open_for_write(const char *path);
+
 int gpx_table_status(const gpx_table *t);
 const char *gpx_table_message(const gpx_table *t);
 long gpx_table_num_records(const gpx_table *t);
@@ -31,6 +37,10 @@ long gpx_table_num_records(const gpx_table *t);
 /* Returns the code page (px_doscodepage) stored in the Paradox header,
  * or 0 when the table has no usable header value. */
 int gpx_table_codepage(const gpx_table *t);
+
+/* Returns px_filetype from the Paradox header (paradox.h file type codes),
+ * or -1 when the table has no header. */
+int gpx_table_filetype(const gpx_table *t);
 
 /* Copies the field metadata into a freshly allocated gpx_field array and
  * stores it in *out. Returns the field count (>= 0) or -1 on failure.

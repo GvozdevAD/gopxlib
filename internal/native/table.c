@@ -22,7 +22,7 @@ struct gpx_table {
     char message[512]; // PX_new3 handler context; lives until gpx_table_close.
 };
 
-static FILE *open_readonly(const char *path) {
+static FILE *open_path(const char *path, int write) {
 #ifdef _WIN32
     int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
     if (!len) { errno = EINVAL; return NULL; }
@@ -30,7 +30,7 @@ static FILE *open_readonly(const char *path) {
     if (!wide) { errno = ENOMEM; return NULL; }
     FILE *fp = NULL;
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, len))
-        fp = _wfopen(wide, L"rb");
+        fp = _wfopen(wide, write ? L"rb+" : L"rb");
     else
         errno = EINVAL;
     int saved = errno;
@@ -38,7 +38,7 @@ static FILE *open_readonly(const char *path) {
     errno = saved;
     return fp;
 #else
-    return fopen(path, "rb");
+    return fopen(path, write ? "rb+" : "rb");
 #endif
 }
 
@@ -108,15 +108,20 @@ static void release(void) {
     }
 }
 
-gpx_table *gpx_table_open(const char *path) {
+static gpx_table *open_table(const char *path, int write) {
     gpx_table *t = calloc(1, sizeof *t);
     if (!t)
         return NULL;
     t->status = GPX_OK;
 
-    FILE *fp = open_readonly(path);
+    FILE *fp = open_path(path, write);
     if (!fp) {
-        t->status = errno == ENOENT ? GPX_ERR_MISSING : GPX_ERR_UNREADABLE;
+        if (errno == ENOENT)
+            t->status = GPX_ERR_MISSING;
+        else if (errno == EACCES || errno == EPERM)
+            t->status = write ? GPX_ERR_NOT_WRITABLE : GPX_ERR_UNREADABLE;
+        else
+            t->status = GPX_ERR_UNREADABLE;
         return t;
     }
     t->fp = fp;
@@ -153,6 +158,14 @@ gpx_table *gpx_table_open(const char *path) {
     return t;
 }
 
+gpx_table *gpx_table_open(const char *path) {
+    return open_table(path, 0);
+}
+
+gpx_table *gpx_table_open_for_write(const char *path) {
+    return open_table(path, 1);
+}
+
 int gpx_table_status(const gpx_table *t) {
     if (!t)
         return GPX_ERR_OPEN_FAILED;
@@ -175,6 +188,12 @@ int gpx_table_codepage(const gpx_table *t) {
     if (!t || !t->doc || !t->doc->px_head)
         return 0;
     return (int)t->doc->px_head->px_doscodepage;
+}
+
+int gpx_table_filetype(const gpx_table *t) {
+    if (!t || !t->doc || !t->doc->px_head)
+        return -1;
+    return (int)t->doc->px_head->px_filetype;
 }
 
 int gpx_table_fields(const gpx_table *t, gpx_field **out) {
