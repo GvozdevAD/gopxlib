@@ -14,7 +14,7 @@ import (
 // Table shares a single codec across all Rows and goroutines instead of
 // re-creating a decoder for every field.
 type codec struct {
-	// name is the canonical spelling used in diagnostics, e.g. "CP866".
+	// name is the encoding label used in diagnostics.
 	name string
 	// m is the charmap table. It is nil exactly when asciiOnly is set.
 	m *charmap.Charmap
@@ -23,43 +23,38 @@ type codec struct {
 	asciiOnly bool
 }
 
-// decode converts b into a UTF-8 string. A byte that the selected code
-// page does not map produces an error wrapping ErrUndecodable, so callers
-// can detect the case with errors.Is. Decoding a byte slice never returns
-// a partial string: on error the result is empty.
-//
-// The decode is a direct look-up in the charmap table (every code page
-// here is single-byte), which keeps the per-field cost to one buffer and
-// the string conversion instead of a generic transform pipeline.
-func (c codec) decode(b []byte) (string, error) {
-	if c.asciiOnly {
-		for _, x := range b {
-			if x >= utf8.RuneSelf {
-				return "", c.mapped(x, "the table code page is unknown, so only ASCII is accepted; reopen with WithEncoding")
-			}
-		}
-		return string(b), nil
+// decode turns a Go-owned single-byte string into UTF-8. All supported
+// pages agree on ASCII, so an ASCII string can be returned unchanged.
+func (c codec) decode(raw string) (string, error) {
+	i := 0
+	for i < len(raw) && raw[i] < utf8.RuneSelf {
+		i++
 	}
-	// Every rune in these code pages is at most two UTF-8 bytes.
-	out := make([]byte, 0, 2*len(b))
-	for _, x := range b {
+	if i == len(raw) {
+		return raw, nil
+	}
+	if c.asciiOnly {
+		return "", fmt.Errorf("byte 0x%02x with unknown code page: %w", raw[i], ErrUndecodable)
+	}
+
+	var out strings.Builder
+	// Allow two bytes per remaining character for Cyrillic. WriteRune
+	// grows the buffer as needed for three-byte characters such as €.
+	out.Grow(i + 2*(len(raw)-i))
+	out.WriteString(raw[:i])
+	for ; i < len(raw); i++ {
+		x := raw[i]
 		if x < utf8.RuneSelf {
-			out = append(out, x)
+			out.WriteByte(x)
 			continue
 		}
-		// x/text leaves unmapped entries zero and maps others explicitly;
-		// NUL and U+FFFD therefore mark bytes the code page cannot read.
 		r := c.m.DecodeByte(x)
-		if r == 0 || r == utf8.RuneError {
-			return "", c.mapped(x, "the byte is not mapped by "+c.name)
+		if r == utf8.RuneError {
+			return "", fmt.Errorf("byte 0x%02x is not mapped by %s: %w", x, c.name, ErrUndecodable)
 		}
-		out = utf8.AppendRune(out, r)
+		out.WriteRune(r)
 	}
-	return string(out), nil
-}
-
-func (c codec) mapped(x byte, why string) error {
-	return fmt.Errorf("byte 0x%02x: %s: %w", x, why, ErrUndecodable)
+	return out.String(), nil
 }
 
 // nameByCode resolves an explicit encoding name (case-insensitive, dashes,

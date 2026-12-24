@@ -51,7 +51,7 @@ func (t *Table) newRow(index int, vals []native.Value) (Row, error) {
 		case v.Kind == native.KindLong:
 			row.values = append(row.values, rowValue{name: name, value: v.Long})
 		case v.Kind == native.KindAlpha:
-			s, err := t.data.decode([]byte(v.Alpha))
+			s, err := t.data.decode(v.Alpha)
 			if err != nil {
 				return Row{}, fmt.Errorf("record %d: field %q: %w", index, name, err)
 			}

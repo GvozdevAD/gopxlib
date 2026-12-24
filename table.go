@@ -2,6 +2,7 @@ package gopxlib
 
 import (
 	"fmt"
+	"io/fs"
 
 	"github.com/GvozdevAD/gopxlib/internal/native"
 )
@@ -47,9 +48,8 @@ type Table struct {
 	// names is the decoded field names in on-disk order, resolved once in
 	// Open so that Read does not re-decode or re-check them per record.
 	names []string
-	// data decodes Alpha values; name decodes field names.
+	// data decodes Alpha values.
 	data codec
-	name codec
 }
 
 // Open opens the Paradox table at path for reading. The file must exist and
@@ -59,19 +59,22 @@ type Table struct {
 // Text decoding follows this priority: WithEncoding wins over the code page
 // stored in the table header; WithFieldNameEncoding wins over both for
 // field names. A header without a usable code page degrades to ASCII:
-// the table opens, and the first non-ASCII byte in a name or value fails
-// with ErrUndecodable.
+// Open reports ErrUndecodable for a non-ASCII name. Read reports
+// ErrUndecodable for a non-ASCII value.
 //
 // Open returns an error that satisfies errors.Is for:
-//   - fs.ErrInvalid when the path is empty or contains a NUL byte;
+//   - fs.ErrInvalid when the path is empty, contains a NUL byte, or an option is nil;
 //   - fs.ErrNotExist when the file is missing;
-//   - ErrOpen when pxlib rejects the file, for example a truncated header;
+//   - ErrOpen when pxlib rejects the file or two decoded field names coincide;
 //   - ErrUnknownEncoding when an option names an unsupported encoding;
 //   - ErrUndecodable when a field name contains a byte the selected code
 //     page does not map.
 func Open(path string, opts ...Option) (*Table, error) {
 	cfg := &openConfig{}
-	for _, opt := range opts {
+	for i, opt := range opts {
+		if opt == nil {
+			return nil, fmt.Errorf("open %q: nil option at index %d: %w", path, i, fs.ErrInvalid)
+		}
 		opt(cfg)
 	}
 
@@ -120,18 +123,18 @@ func Open(path string, opts ...Option) (*Table, error) {
 	names := make([]string, len(fields))
 	seen := make(map[string]int, len(fields))
 	for i, f := range fields {
-		name, err := nameCodec.decode([]byte(f.Name))
+		name, err := nameCodec.decode(f.Name)
 		if err != nil {
 			return fail(fmt.Errorf("field %d: %w", i, err))
 		}
 		if j, dup := seen[name]; dup {
-			return fail(fmt.Errorf("fields %d and %d share the name %q after decoding", j, i, name))
+			return fail(fmt.Errorf("%w: fields %d and %d share the name %q after decoding", ErrOpen, j, i, name))
 		}
 		seen[name] = i
 		names[i] = name
 	}
 
-	return &Table{t: nt, names: names, data: data, name: nameCodec}, nil
+	return &Table{t: nt, names: names, data: data}, nil
 }
 
 // Count returns the number of records in the table.

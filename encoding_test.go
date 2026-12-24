@@ -12,7 +12,7 @@ import (
 
 // The fixtures in testdata were copied from the S04 review and regenerate
 // byte-for-byte via testdata/generate_cases.go. In every table record 0 has
-// ID = int32(13) and record 1 keeps the original "Clara" row.
+// ID = int32(13) and record 1 keeps the original "Boris" row.
 
 // openS05 opens one encoding fixture and registers its cleanup.
 func openS05(t testing.TB, file string, opts ...gopxlib.Option) *gopxlib.Table {
@@ -44,7 +44,7 @@ func nameOf(t *testing.T, tbl *gopxlib.Table, field string) any {
 	return got
 }
 
-// idOf reads ID from record 0, failing on any error.
+// idOf0 reads ID from record 0, failing on any error.
 func idOf0(t *testing.T, tbl *gopxlib.Table) any {
 	t.Helper()
 	row, err := tbl.Read(0)
@@ -177,8 +177,8 @@ func TestMixedNameAndDataEncodings(t *testing.T) {
 	// The same bytes decoded with the name's code page (Windows-1251) would
 	// give a different string; the value must keep the header code page.
 	tbl2 := openS05(t, "mixed.db", gopxlib.WithEncoding("windows-1251"))
-	if got := nameOf(t, tbl2, "ТЕМА"); got == "Привет" {
-		t.Fatalf("value with windows-1251: got %q, want the Windows-1251 rendering (not the CP866 one)", got)
+	if got := nameOf(t, tbl2, "ТЕМА"); got != "ЏаЁўҐв" {
+		t.Fatalf("value with windows-1251: got %q, want %q", got, "ЏаЁўҐв")
 	}
 }
 
@@ -296,25 +296,22 @@ func TestRowSurvivesCloseWithEncoding(t *testing.T) {
 func TestTwoTablesWithDifferentEncodings(t *testing.T) {
 	a := openS05(t, "cp866.db")
 	b := openS05(t, "cp1251.db")
-	const rounds = 100
+	check := func(label string, tbl *gopxlib.Table) {
+		for i := range 100 {
+			row, err := tbl.Read(0)
+			if err != nil {
+				t.Errorf("%s read %d: %v", label, i, err)
+				return
+			}
+			if got, ok := row.Get("NAME"); !ok || got != "Привет" {
+				t.Errorf("%s read %d: NAME = (%#v, %v), want (Привет, true)", label, i, got, ok)
+				return
+			}
+		}
+	}
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		for range rounds {
-			if got := nameOf(t, a, "NAME"); got != "Привет" {
-				t.Errorf("cp866 table: got %q, want %q", got, "Привет")
-			}
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for range rounds {
-			if got := nameOf(t, b, "NAME"); got != "Привет" {
-				t.Errorf("cp1251 table: got %q, want %q", got, "Привет")
-			}
-		}
-	}()
+	wg.Go(func() { check("cp866", a) })
+	wg.Go(func() { check("cp1251", b) })
 	wg.Wait()
 }
 
@@ -346,10 +343,10 @@ func BenchmarkDecodeCyrillic(b *testing.B) {
 	for b.Loop() {
 		row, err := tbl.Read(0)
 		if err != nil {
-			panic(err)
+			b.Fatal(err)
 		}
 		if v, ok := row.Get("NAME"); !ok || v != "Привет" {
-			panic("decode mismatch")
+			b.Fatalf("NAME = (%#v, %v), want (Привет, true)", v, ok)
 		}
 	}
 }
