@@ -24,24 +24,22 @@ esac
 
 bdir="$repo/.build/$target/$mode"
 if [ ! -d "$bdir/lib" ]; then
-  echo "check-consumer: pxlib for $target/$mode is not built; run: make MODE=$mode" >&2
+  echo "check-consumer: pxlib for $target/$mode is not built; run make MODE=$mode native" >&2
   exit 2
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/gopxlib-consumer.XXXXXX")
-trap 'rm -rf "$work"' EXIT INT TERM
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM
 
 # 1. Isolated copy of the consumer module with an absolute replace.
 cp -R "$repo/consumer" "$work/consumer"
-rm -f "$work/consumer/go.mod" "$work/consumer/go.sum"
-{
-  printf 'module gopxlib-consumer\n\ngo 1.27.5\n\nrequire github.com/GvozdevAD/gopxlib v0.0.0\n\n'
-  printf 'replace github.com/GvozdevAD/gopxlib => %s\n' "$repo"
-} > "$work/consumer/go.mod"
-
-# 2. Resolve dependencies in the isolated module.
 cd "$work/consumer"
-GOWORK=off go mod tidy
+export GOWORK=off
+go mod edit "-replace=github.com/GvozdevAD/gopxlib=$repo"
+
+# 2. Require the checked-in dependency versions and checksums to be current.
+go mod tidy -diff
 
 # 3. Build with explicit include/lib paths and the mode tags.
 tags=px_make
@@ -54,9 +52,9 @@ else
     linux)  ldflags='-linkmode=external -extldflags=-Wl,-rpath,$ORIGIN' ;;
   esac
 fi
-GOWORK=off CGO_ENABLED=1 \
+CGO_ENABLED=1 \
   CGO_CPPFLAGS="-I$bdir/include" CGO_LDFLAGS="-L$bdir/lib" \
-  go build -tags "$tags" -ldflags "$ldflags" -o "$work/app" .
+  go build -mod=readonly -tags "$tags" -ldflags "$ldflags" -o "$work/app" .
 
 # 4. Run outside the checkout, without library path fallbacks.
 rundir="$work/run"
@@ -72,7 +70,8 @@ env -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH ./app .
 
 # 5. Link verification: mode, shipped library, no absolute repo references.
 if [ "$host_os" = darwin ]; then
-  raw=$(otool -L "$rundir/app")
+  # Include LC_RPATH as well as install names.
+  raw=$(otool -l "$rundir/app")
 else
   raw=$(readelf -d "$rundir/app")
 fi

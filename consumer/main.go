@@ -36,10 +36,10 @@ func run(dir string) error {
 		fn   func() error
 	}{
 		{"people.db values", func() error { return people(dir) }},
-		{"empty.db count", func() error { return empty(dir) }},
+		{"empty.db count and bounds", func() error { return empty(dir) }},
 		{"missing file error", missingFile(dir)},
 		{"row after close", func() error { return rowAfterClose(dir) }},
-		{"attachments.db row 4 BLOB", func() error { return attachmentBLOB(dir) }},
+		{"attachments.db row 4 Memo and BLOB", func() error { return attachmentBLOB(dir) }},
 	}
 	for _, check := range checks {
 		if err := check.fn(); err != nil {
@@ -62,8 +62,8 @@ func people(dir string) error {
 	if err != nil {
 		return err
 	}
-	if len(fields) != 2 || fields[0].Name != "ID" || fields[0].Kind != gopxlib.KindLong ||
-		fields[1].Name != "NAME" || fields[1].Kind != gopxlib.KindAlpha {
+	if len(fields) != 2 || fields[0].Name != "ID" || fields[0].Kind != gopxlib.KindLong || fields[0].Size != 4 ||
+		fields[1].Name != "NAME" || fields[1].Kind != gopxlib.KindAlpha || fields[1].Size != 16 {
 		return fmt.Errorf("unexpected fields %+v", fields)
 	}
 	count, err := tbl.Count()
@@ -131,13 +131,17 @@ func empty(dir string) error {
 	if count != 0 {
 		return fmt.Errorf("count = %d, want 0", count)
 	}
+	if _, err := tbl.Read(0); !errors.Is(err, gopxlib.ErrOutOfRange) {
+		return fmt.Errorf("Read(0) = %v, want ErrOutOfRange", err)
+	}
 	return nil
 }
 
 func missingFile(dir string) func() error {
 	return func() error {
-		_, err := gopxlib.Open(filepath.Join(dir, "absent-table.db"))
+		tbl, err := gopxlib.Open(filepath.Join(dir, "absent-table.db"))
 		if err == nil {
+			tbl.Close()
 			return errors.New("open absent table succeeded")
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -153,11 +157,12 @@ func rowAfterClose(dir string) error {
 		return err
 	}
 	row, err := tbl.Read(1)
+	closeErr := tbl.Close()
 	if err != nil {
 		return err
 	}
-	if err := tbl.Close(); err != nil {
-		return err
+	if closeErr != nil {
+		return closeErr
 	}
 	name, ok := row.Get("NAME")
 	if !ok || name != "Boris" {
@@ -183,6 +188,10 @@ func attachmentBLOB(dir string) error {
 	row, err := tbl.Read(4)
 	if err != nil {
 		return err
+	}
+	const wantNote = "Запись 0123456789"
+	if note, ok := row.Get("NOTE"); !ok || note != wantNote {
+		return fmt.Errorf("NOTE = (%v, %v), want (%q, true)", note, ok, wantNote)
 	}
 	v, ok := row.Get("DATA")
 	if !ok {
