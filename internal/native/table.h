@@ -19,6 +19,7 @@ typedef struct gpx_field {
 #define GPX_ERR_UNREADABLE 2
 #define GPX_ERR_OPEN_FAILED 3
 #define GPX_ERR_TRUNCATED 4
+#define GPX_ERR_ENCRYPTED_BLOB 5
 
 // gpx_table_open allocates the table. It returns NULL only when memory is
 // unavailable; otherwise check gpx_table_status() before using the table.
@@ -68,10 +69,10 @@ void gpx_record_free(char *buf);
  * buffer (the Go side decodes the digits and scale).
  * gpx_field_bytes: copies the raw bytes of a Bytes field into the caller's
  * buffer; *len receives the number of bytes copied.
- * gpx_field_blob: copies the raw bytes of a MemoBLOb, BLOb or FmtMemoBLOb
+ * gpx_field_blob: copies the raw bytes of a plain MemoBLOb or BLOb
  * field (value prefix plus the trailing 10-byte descriptor) into the
  * caller's buffer. The field must be at least 10 bytes wide; the Go side
- * interprets the descriptor.
+ * interprets the descriptor. Encrypted tables return GPX_ERR_ENCRYPTED_BLOB.
  * gpx_field_alpha: *value receives a heap copy without a length (free with
  * gpx_alpha_free), or NULL for a NULL field.
  *

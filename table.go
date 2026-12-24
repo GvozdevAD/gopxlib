@@ -26,7 +26,7 @@ type openConfig struct {
 	blobFile string
 }
 
-// WithEncoding selects the code page that decodes Alpha (text) values.
+// WithEncoding selects the code page for Alpha and Memo values.
 // The name is case-insensitive; this release supports CP850, CP866,
 // Windows-1251, and Windows-1252 (aliases: "850", "ibm850", "866",
 // "ibm866", "1251", "1252", "windows-1251", "windows-1252").
@@ -46,14 +46,14 @@ func WithFieldNameEncoding(name string) Option {
 }
 
 // WithBlobFile names the MB file that holds external BLOB and Memo
-// values. An explicit path wins over the automatic candidates (the table
-// path with its last extension replaced by ".mb", then ".MB"), and when
-// the explicit file is missing the automatic candidates are NOT tried.
+// values. Open resolves relative paths against the working directory.
+// A non-empty path selects only that file. An empty path enables automatic
+// lookup. The reader replaces the table's last extension with ".mb" and
+// tries ".MB" only if the first candidate is missing.
 //
-// The file is opened lazily when the first external value is read; inline
-// values and NULLs never touch it. If the file is missing at that point
-// the read fails with fs.ErrNotExist, and no file is created. The path
-// must not contain a NUL byte; Open reports fs.ErrInvalid for one.
+// The first external read opens the file. Inline values and NULLs never
+// need it. A missing file causes that read to return fs.ErrNotExist.
+// Open rejects a path containing a NUL byte with fs.ErrInvalid.
 func WithBlobFile(path string) Option {
 	return func(c *openConfig) { c.blobFile = path }
 }
@@ -159,7 +159,17 @@ func Open(path string, opts ...Option) (*Table, error) {
 		names[i] = name
 	}
 
-	return &Table{t: nt, names: names, data: data, blob: newBlobStore(cfg.blobFile, path)}, nil
+	var blobs *blobStore
+	for _, field := range fields {
+		if field.Kind == KindMemoBLOB || field.Kind == KindBLOB {
+			blobs, err = newBlobStore(cfg.blobFile, path)
+			if err != nil {
+				return fail(err)
+			}
+			break
+		}
+	}
+	return &Table{t: nt, names: names, data: data, blob: blobs}, nil
 }
 
 // Count returns the number of records in the table.
@@ -179,8 +189,9 @@ func (t *Table) Count() (int, error) {
 // Use errors.Is to identify errors returned by Read.
 //
 //   - ErrOutOfRange means index is negative or at least the record count.
-//   - io.ErrUnexpectedEOF means the record extends past the original file size.
-//   - ErrUnsupported means the reader cannot decode a field type in the table.
+//   - io.ErrUnexpectedEOF means the record or external MB data is truncated.
+//   - fs.ErrNotExist means an external value needs a missing MB file.
+//   - ErrUnsupported indicates an unsupported field type or MB layout.
 //   - ErrUndecodable means a text value contains an unmapped byte.
 //   - ErrClosed means the table has been closed.
 func (t *Table) Read(index int) (Row, error) {
@@ -213,7 +224,7 @@ func (t *Table) Close() error {
 		return nil
 	}
 	if t.blob != nil {
-		t.blob.close()
+		return errors.Join(t.blob.close(), t.t.Close())
 	}
 	return t.t.Close()
 }

@@ -36,10 +36,15 @@ type rowValue struct {
 // leading and trailing zeros. A Date field returns a time.Time at 00:00:00
 // UTC; a Time field returns a time.Duration measured from midnight; a
 // Timestamp field returns a time.Time in UTC with millisecond precision.
+//
+// A Memo returns a UTF-8 string decoded using the table's data encoding.
+// Its length includes embedded NULs, line breaks and trailing spaces.
+// A BLOB returns a fresh []byte on each call. A zero-length Memo or BLOB
+// is reported as NULL.
 func (r Row) Get(name string) (any, bool) {
 	for _, v := range r.values {
 		if v.name == name {
-			// Bytes fields hand out a fresh copy on every call so the caller
+			// Bytes and BLOB fields return a fresh copy so the caller
 			// may mutate its slice without affecting the row or later reads.
 			if b, ok := v.value.([]byte); ok {
 				return slices.Clone(b), true

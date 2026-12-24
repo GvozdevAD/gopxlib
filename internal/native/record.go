@@ -172,16 +172,22 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 				copy(bcd, raw[:])
 				out = append(out, Value{Name: name, Kind: kind, Scale: int(f.scale), BCD: bcd})
 			}
-		case KindMemoBLOB, KindBLOB, KindFmtMemoBLOB:
-			// Copy the whole field (value prefix plus the trailing 10-byte
-			// descriptor) into Go memory before the C buffer is released; the
-			// public package interprets the descriptor.
+		case KindMemoBLOB, KindBLOB:
+			// A field must contain the entire ten-byte descriptor. Check
+			// before indexing the Go buffer, even for malformed zero widths.
 			size := int(f.size)
-			raw := make([]byte, size)
-			if C.gpx_field_blob(t.c, buf, i, unsafe.Pointer(&raw[0]), C.int(size)) != 0 {
-				return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: int(f.size)}
+			if size < 10 {
+				return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: size}
 			}
-			out = append(out, Value{Name: name, Kind: kind, Blob: raw})
+			raw := make([]byte, size)
+			switch C.gpx_field_blob(t.c, buf, i, unsafe.Pointer(&raw[0]), C.int(size)) {
+			case C.GPX_OK:
+				out = append(out, Value{Name: name, Kind: kind, Blob: raw})
+			case C.GPX_ERR_ENCRYPTED_BLOB:
+				return nil, fmt.Errorf("%w: encrypted BLOB: %w", &FieldDecodeError{Column: int(i), Kind: kind, Size: size}, ErrUnsupported)
+			default:
+				return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: size}
+			}
 		case KindBytes:
 			size := int(f.size)
 			raw := make([]byte, size)

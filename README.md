@@ -25,21 +25,23 @@ return `ErrUnsupported` when a record read reaches them.
 
 ## Memo and BLOB
 
-Memo fields return a UTF-8 `string` decoded with the data encoding, exactly
-like Alpha values: trailing spaces, CRLF, and embedded NUL bytes are
-preserved, and an unmapped byte makes the read fail with `ErrUndecodable`.
-BLOB fields return `[]byte`; every `Get` call returns an independent copy of
-the full stored value.
+Memo values use the same code page as Alpha. The reader decodes the
+declared length, preserving trailing spaces, CRLF and embedded NUL bytes.
+An unmapped byte returns `ErrUndecodable`. Each `Get` call returns an
+independent `[]byte` for a BLOB. A zero-length descriptor represents NULL
+for both types. `Field.Size` gives the field width in the DB record.
 
-Values may be stored inline in the record or externally in a `.mb` (or
-`.MB`) file. Inline values and NULLs need no `.mb` file. When the first
-external value is read, gopxlib opens the `.mb` file. By default it tries the
-table path with its last extension replaced by `.mb`, then `.MB`. Use
-`WithBlobFile` to name the file explicitly: a non-empty explicit path wins
-over the automatic candidates, and if that file is missing the automatic
-candidates are not tried. A missing file makes that read fail with
-`fs.ErrNotExist`; no file is created. A NUL byte in the explicit path makes
-`Open` fail with `fs.ErrInvalid`.
+Inline values and NULLs need no companion file. For an external value,
+the reader opens the table's `.mb` file, trying `.MB` only if `.mb` is missing.
+The suffix replaces the last extension or is appended to an extensionless
+path. A non-empty `WithBlobFile` path selects only that file. `Open` resolves
+relative paths and rejects an explicit path containing NUL with `fs.ErrInvalid`.
+
+A missing file returns `fs.ErrNotExist` on the first read that needs it.
+Truncated values return `io.ErrUnexpectedEOF`. The reader supports
+unencrypted tables with the 4 KiB MB layout used by pxlib 0.6.10,
+including type 2 groups and type 3 blocks with 64 slots. Keep both files
+unchanged while the table is open.
 
 ```go
 tbl, err := gopxlib.Open("Snapshot.2026.db", gopxlib.WithBlobFile("related-data.mb"))

@@ -2,6 +2,7 @@ package gopxlib
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -12,84 +13,110 @@ import (
 	"github.com/GvozdevAD/gopxlib/internal/native"
 )
 
-// The .MB block layout is verified against the pxlib 0.6.10 reader:
-//
-//	type 2: one block group per large value. head[0] is 2, head[1:3] the
-//	         count of 4096-byte blocks, head[3:7] the value size, then the
-//	         value bytes. The blob reference carries the group offset and a
-//	         0xFF slot marker.
-//	type 3: a 16-byte header, then 64 five-byte slots (offset in 16-byte
-//	         units, unit count, ..., final unit), then the payload area. A
-//	         value of (units-1)*16 + last bytes starts at offset*16 and
-//	         lives at byte offset*16 + 3 of the reference.
+// pxlib 0.6.10 uses a nine-byte header followed by the type 2 payload.
+// Type 3 has a twelve-byte header followed by 64 five-byte slots.
+// Each slot locates a value in 16-byte units relative to its block.
 const (
 	blobDescriptor = 10 // 32-bit offset + 32-bit size + 16-bit modification number
 	mbBlockSize    = 4096
 	mbType3Slots   = 64
 	mbType3SlotLen = 5
-	mbType3Table   = 12 + mbType3Slots*mbType3SlotLen
+	mbType3Header  = 12
+	mbType3Table   = mbType3Header + mbType3Slots*mbType3SlotLen
 )
 
 // blobStore resolves and reads the .MB file holding external blob values.
-// A Table owns exactly one store behind a pointer, so copying a Table
-// shares the same store and the same open file. The file is opened
+// Tables with Memo or BLOB fields own one store. Copies of a Table
+// share the same store and the same open file. The file is opened
 // lazily on the first external read and closed by Table.Close.
 type blobStore struct {
-	dbPath   string   // table path, for error messages
-	explicit string   // from WithBlobFile; no fallback when set
-	auto     []string // same-stem ".mb" then ".MB" candidates
-
-	mu sync.Mutex
-	f  *os.File
+	auto   []string // ordered paths, resolved at Open
+	mu     sync.Mutex
+	f      *os.File
+	closed bool
 }
 
-func newBlobStore(explicit, dbPath string) *blobStore {
-	s := &blobStore{explicit: explicit, dbPath: dbPath}
-	if explicit == "" {
-		if ext := filepath.Ext(dbPath); ext != "" {
-			stem := dbPath[:len(dbPath)-len(ext)]
-			s.auto = []string{stem + ".mb", stem + ".MB"}
+// Resolve relative paths now. A later change of working directory must
+// never pair this DB with a same-named MB in another directory.
+func newBlobStore(explicit, dbPath string) (*blobStore, error) {
+	if explicit != "" {
+		path, err := filepath.Abs(explicit)
+		if err != nil {
+			return nil, err
 		}
+		return &blobStore{auto: []string{path}}, nil
 	}
-	return s
+	path, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	stem := path[:len(path)-len(filepath.Ext(path))]
+	return &blobStore{auto: []string{stem + ".mb", stem + ".MB"}}, nil
 }
 
-// open returns the store's file, opening it on first use. With an
-// explicit path only that path is tried; otherwise the automatic
-// candidates in order. Open never creates a file.
+// open requires the store lock. Only absence permits trying a second path.
 func (s *blobStore) open() (*os.File, error) {
-	paths := s.auto
-	if s.explicit != "" {
-		paths = []string{s.explicit}
+	if s.closed {
+		return nil, ErrClosed
 	}
 	if s.f != nil {
 		return s.f, nil
 	}
 	var first error
-	for i, p := range paths {
-		f, err := os.Open(p)
-		if err == nil {
-			s.f = f
-			return f, nil
+	for _, path := range s.auto {
+		f, err := os.Open(path)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			if first == nil {
+				first = err
+			}
+			continue
 		}
-		if i == 0 {
-			first = err
+		if err := checkMBHeader(f); err != nil {
+			_ = f.Close()
+			return nil, err
 		}
+		s.f = f
+		return f, nil
 	}
 	if first == nil {
-		return nil, &os.PathError{Op: "open", Path: s.dbPath, Err: fs.ErrNotExist}
+		return nil, fs.ErrNotExist
 	}
 	return nil, first
 }
 
-// close releases the file if it was opened. It is idempotent.
-func (s *blobStore) close() {
+// close is terminal, even if an in-flight Read has copied its DB record
+// but has not yet started to resolve the external value.
+func (s *blobStore) close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.f != nil {
-		s.f.Close() // read-only file; a close error carries no information
-		s.f = nil
+	s.closed = true
+	if s.f == nil {
+		return nil
 	}
+	f := s.f
+	s.f = nil
+	return f.Close()
+}
+
+// Check the layout before interpreting absolute offsets and slot sizes.
+// Only the unencrypted 4 KiB variant is supported by this reader.
+func checkMBHeader(f *os.File) error {
+	var h [21]byte
+	if err := readMB(f, h[:], 0); err != nil {
+		return err
+	}
+	u := binary.LittleEndian
+	if h[0] != 0 || u.Uint16(h[1:3]) != 1 {
+		return errors.New("invalid MB header block")
+	}
+	if u.Uint16(h[11:13]) != mbBlockSize || u.Uint16(h[13:15]) != mbBlockSize ||
+		h[16] != 16 || u.Uint16(h[17:19]) != mbType3Slots {
+		return fmt.Errorf("unsupported MB block layout: %w", ErrUnsupported)
+	}
+	return nil
 }
 
 // readExternal fetches one external value described by a blob reference.
@@ -112,8 +139,8 @@ func (s *blobStore) readExternal(ref, size uint32) ([]byte, error) {
 func readBlob(f *os.File, ref, size uint32) ([]byte, error) {
 	offset := int64(ref & 0xFFFFFF00)
 	slot := int(ref & 0xFF)
-	if offset == 0 {
-		return nil, fmt.Errorf("blob reference 0x%08x points to the start of the file", ref)
+	if offset < mbBlockSize || offset%mbBlockSize != 0 {
+		return nil, fmt.Errorf("invalid MB block offset %d", offset)
 	}
 	var head [3]byte
 	if err := readMB(f, head[:], offset); err != nil {
@@ -133,21 +160,19 @@ func readBlob(f *os.File, ref, size uint32) ([]byte, error) {
 			return nil, fmt.Errorf("type 2 block at file offset %d holds %d bytes, but the record stores %d", offset, blobLen, size)
 		}
 		blocks := binary.LittleEndian.Uint16(head[1:3])
-		need := (blobLen+8)/mbBlockSize + 1
-		if uint32(blocks) < need {
-			return nil, fmt.Errorf("type 2 block at file offset %d spans %d blocks but its header declares %d", offset, (blobLen+8)/mbBlockSize+1, blocks)
+		if err := checkType2Size(blobLen, blocks); err != nil {
+			return nil, fmt.Errorf("MB block at file offset %d: %w", offset, err)
 		}
-		out := make([]byte, blobLen)
-		if err := readMB(f, out, offset+9); err != nil {
-			return nil, err
-		}
-		return out, nil
+		return readPayload(f, offset+9, int64(blobLen))
 	case 3:
+		if binary.LittleEndian.Uint16(head[1:3]) != 1 {
+			return nil, fmt.Errorf("invalid type 3 block count at offset %d", offset)
+		}
 		if slot >= mbType3Slots {
 			return nil, fmt.Errorf("blob reference 0x%08x selects slot %d of a type 3 block with %d slots", ref, slot, mbType3Slots)
 		}
 		var s [mbType3SlotLen]byte
-		if err := readMB(f, s[:], offset+12+int64(slot)*mbType3SlotLen); err != nil {
+		if err := readMB(f, s[:], offset+mbType3Header+int64(slot)*mbType3SlotLen); err != nil {
 			return nil, err
 		}
 		units := int(s[1])
@@ -156,32 +181,54 @@ func readBlob(f *os.File, ref, size uint32) ([]byte, error) {
 			return nil, fmt.Errorf("type 3 block at file offset %d has an invalid slot %d", offset, slot)
 		}
 		slotLen := (units-1)*16 + last
-		if slotLen != int(size) {
+		if uint32(slotLen) != size {
 			return nil, fmt.Errorf("type 3 block at file offset %d slot %d holds %d bytes, but the record stores %d", offset, slot, slotLen, size)
 		}
 		start := int(s[0]) * 16
 		if start < mbType3Table || start+slotLen > mbBlockSize {
 			return nil, fmt.Errorf("type 3 block at file offset %d slot %d data range %d:%d escapes the block", offset, slot, start, start+slotLen)
 		}
-		out := make([]byte, slotLen)
-		if err := readMB(f, out, offset+int64(start)); err != nil {
-			return nil, err
-		}
-		return out, nil
+		return readPayload(f, offset+int64(start), int64(slotLen))
 	default:
 		return nil, fmt.Errorf("blob block at file offset %d has unknown type %d", offset, head[0])
 	}
 }
 
-// readMB reads len(p) bytes at file offset off. A short read is
-// io.ErrUnexpectedEOF.
+// The count is a uint16 in the MB file. Widen before arithmetic so the
+// header plus a uint32 payload cannot wrap, including on 32-bit hosts.
+func checkType2Size(length uint32, blocks uint16) error {
+	if int64(length)+9 > int64(blocks)*mbBlockSize {
+		return fmt.Errorf("type 2 payload of %d bytes does not fit %d blocks", length, blocks)
+	}
+	return nil
+}
+
+// Validate against the same open handle before allocating. A later short
+// read still fails in readMB. No full-size padding is needed after the value.
+func readPayload(f *os.File, off, n int64) ([]byte, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if off < 0 || n < 0 || off > st.Size() || n > st.Size()-off {
+		return nil, fmt.Errorf("read blob file at offset %d: %w", off, io.ErrUnexpectedEOF)
+	}
+	// Both callers have bounded n to the capacity of a uint16 block count.
+	buf := make([]byte, n)
+	if err := readMB(f, buf, off); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
+// readMB preserves non-EOF errors, including errors from invalid handles.
 func readMB(f *os.File, p []byte, off int64) error {
 	n, err := f.ReadAt(p, off)
-	if n < len(p) {
-		return fmt.Errorf("read blob file at offset %d: %w", off, io.ErrUnexpectedEOF)
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("read blob file at offset %d: %w", off, err)
+	}
+	if n != len(p) {
+		return fmt.Errorf("read blob file at offset %d: %w", off, io.ErrUnexpectedEOF)
 	}
 	return nil
 }
@@ -202,9 +249,9 @@ func (t *Table) readBlobValue(index int, name string, v native.Value) (any, erro
 		return nil, nil
 	}
 	var data []byte
-	if int(size) <= leader {
-		data = make([]byte, size)
-		copy(data, raw[:size])
+	if size <= uint32(leader) {
+		// The native layer already copied this field into Go-owned memory.
+		data = raw[:size:size]
 	} else {
 		got, err := t.blob.readExternal(ref, size)
 		if err != nil {

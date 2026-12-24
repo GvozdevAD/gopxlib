@@ -378,11 +378,16 @@ int gpx_field_blob(const gpx_table *t, const char *buf, int fieldno, void *out, 
         return -1;
     if (field_span(t, fieldno, &off, &flen, &ftype) < 0)
         return -1;
-    // MemoBLOb, BLOb and FmtMemoBLOb store a 10-byte descriptor at the end
+    if (!t->doc->px_head)
+        return -1;
+    // The external reader only supports plain MB files.
+    if (t->doc->px_head->px_encryption != 0)
+        return GPX_ERR_ENCRYPTED_BLOB;
+    // MemoBLOb and BLOb store a 10-byte descriptor at the end
     // of the field (32-bit offset, 32-bit size, 16-bit modification number).
     // Reject narrower fields and wrong types before copying; the Go side
     // interprets the descriptor.
-    if ((ftype != pxfMemoBLOb && ftype != pxfBLOb && ftype != pxfFmtMemoBLOb) ||
+    if ((ftype != pxfMemoBLOb && ftype != pxfBLOb) ||
         flen < 10 || flen > cap || off + flen > PX_get_recordsize(t->doc))
         return -1;
     memcpy(out, buf + off, (size_t)flen);
