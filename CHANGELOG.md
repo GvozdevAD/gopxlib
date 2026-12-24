@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-24
+
 ### Added
 
 - Read-only access to Paradox tables, including field metadata and record counts.
@@ -22,3 +24,4 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The `pxprobe` command for inspecting tables from the terminal.
 
 [Unreleased]: https://github.com/GvozdevAD/gopxlib/commits/develop/
+[0.1.0]: https://github.com/GvozdevAD/gopxlib/releases/tag/v0.1.0
