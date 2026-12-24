@@ -36,17 +36,38 @@ type blobStore struct {
 	closed bool
 }
 
+// Keep path components intact on Unix. A symlink followed by ".." must
+// be resolved by the filesystem, just as it is when opening the DB.
+// filepath.Abs and filepath.Join would remove that pair before the open.
+func bindBlobPath(path string) (string, error) {
+	if filepath.Separator != '/' {
+		// Preserve Windows volume and drive-relative path handling.
+		return filepath.Abs(path)
+	}
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if dir == "/" {
+		return dir + path, nil
+	}
+	return dir + "/" + path, nil
+}
+
 // Resolve relative paths now. A later change of working directory must
 // never pair this DB with a same-named MB in another directory.
 func newBlobStore(explicit, dbPath string) (*blobStore, error) {
 	if explicit != "" {
-		path, err := filepath.Abs(explicit)
+		path, err := bindBlobPath(explicit)
 		if err != nil {
 			return nil, err
 		}
 		return &blobStore{auto: []string{path}}, nil
 	}
-	path, err := filepath.Abs(dbPath)
+	path, err := bindBlobPath(dbPath)
 	if err != nil {
 		return nil, err
 	}
