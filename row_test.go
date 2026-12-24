@@ -182,18 +182,20 @@ func TestReadDistinguishesNullZeroAndValue(t *testing.T) {
 	}
 }
 
-// TestReadUnsupportedTypeReportsErrUnsupported changes the ID field type to
-// Date (0x02) in a copy and requires Read to fail with ErrUnsupported
-// instead of decoding garbage.
+// Keep the ErrUnsupported contract independent of which known types are
+// implemented. The first field in the temporary copy has an unknown type.
 func TestReadUnsupportedTypeReportsErrUnsupported(t *testing.T) {
 	data := readFile(t, "testdata/people.db")
-	// Paradox 7.0 layout: field records start at 0x78; ID is the first
+	// In this fixture the field records start at 0x78. ID is the first
 	// record, fType at 0x78. Pin the fixture before patching.
 	const idTypeOff = 0x78
+	if len(data) <= idTypeOff+1 || data[idTypeOff+1] != 4 {
+		t.Fatal("expected a four-byte ID in people.db")
+	}
 	if got, want := data[idTypeOff], byte(0x04); got != want {
 		t.Fatalf("people.db fixture changed: byte 0x%02X = 0x%02X, want ID.fType 0x%02X", idTypeOff, got, want)
 	}
-	data[idTypeOff] = 0x02
+	data[idTypeOff] = 0x30
 	path := writeCopy(t, data)
 
 	tbl, err := gopxlib.Open(path)
@@ -203,6 +205,6 @@ func TestReadUnsupportedTypeReportsErrUnsupported(t *testing.T) {
 	defer tbl.Close()
 
 	if _, err := tbl.Read(0); !errors.Is(err, gopxlib.ErrUnsupported) {
-		t.Fatalf("read record with Date field: got %v, want ErrUnsupported", err)
+		t.Fatalf("read record with unknown field: got %v, want ErrUnsupported", err)
 	}
 }

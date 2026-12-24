@@ -11,9 +11,48 @@ Read Paradox `.db` files from Go. gopxlib uses [pxlib](https://pxlib.sourceforge
 | AutoInc | `int32` |
 | Logical | `bool` |
 | Number | `float64` |
+| Currency | `float64` |
+| BCD | `string` with exactly `Field.Scale` fractional digits |
+| Bytes | `[]byte` of length `Field.Size` |
+| Memo | UTF-8 `string` via the data encoding |
+| BLOB | `[]byte` of the stored value |
+| Date | `time.Time` at midnight UTC |
+| Time | `time.Duration` (milliseconds since midnight) |
+| Timestamp | `time.Time` with millisecond precision, UTC |
 
-`Fields()` also reports other field types. Reading a record that contains an
-unsupported type returns `ErrUnsupported`.
+Graphic, OLE, and formatted memo fields are reported by `Fields()` but
+return `ErrUnsupported` when a record read reaches them.
+
+## Memo and BLOB
+
+Memo values use the same code page as Alpha. The reader decodes the
+declared length, preserving trailing spaces, CRLF and embedded NUL bytes.
+An unmapped byte returns `ErrUndecodable`. Each `Get` call returns an
+independent `[]byte` for a BLOB. A zero-length descriptor represents NULL
+for both types. `Field.Size` gives the field width in the DB record.
+
+Inline values and NULLs need no companion file. For an external value,
+the reader opens the table's `.mb` file, trying `.MB` only if `.mb` is missing.
+The suffix replaces the last extension or is appended to an extensionless
+path. A non-empty `WithBlobFile` path selects only that file. `Open` resolves
+relative paths and rejects an explicit path containing NUL with `fs.ErrInvalid`.
+
+A missing file returns `fs.ErrNotExist` on the first read that needs it.
+Truncated values return `io.ErrUnexpectedEOF`. The reader supports
+unencrypted tables with the 4 KiB MB layout used by pxlib 0.6.10,
+including type 2 groups and type 3 blocks with 64 slots. Keep both files
+unchanged while the table is open.
+
+```go
+tbl, err := gopxlib.Open("Snapshot.2026.db", gopxlib.WithBlobFile("related-data.mb"))
+if err != nil {
+	return err
+}
+defer tbl.Close()
+```
+
+The `.mb` file is opened lazily, shared by a copied `Table`, and closed by
+`Close`. A `Row` snapshot stays usable after the table is closed.
 
 ## Quick start
 
@@ -28,7 +67,10 @@ make check
 go run ./cmd/pxprobe testdata/people.db
 ```
 
-The probe prints `fields=2 records=3`.
+The probe prints the field and record counts, then each record as a
+vertical list of field names and values. The probe quotes text containing
+control characters, surrounding whitespace, an initial double quote, the
+empty string, or the literal `NULL`. An unquoted `NULL` denotes a null field.
 
 On the first run, `make check` downloads pxlib, verifies its checksum, and
 prepares the C headers and libraries. It runs a smoke test, `go vet`, and the
@@ -116,6 +158,26 @@ Numeric zero and logical `false` are values. For example, a Logical field
 containing `false` returns `(false, true)`, while a NULL field returns
 `(nil, true)`. An AutoInc field returns the value stored in the record.
 
+Currency preserves the stored double. Some decimal amounts cannot be
+represented exactly as `float64`. BCD preserves decimal digits and trailing
+zeros. For example, zero at scale 4 is `"0.0000"`, and 42 at scale 0 is
+`"42"`.
+
+For Bytes, each call to `Get` returns an independent copy of the entire
+fixed-width field, including leading and trailing zeros. An all-zero field
+returns a slice of zeros. The reader cannot distinguish that byte pattern
+from a binary NULL stored in the same form.
+
+Date and Timestamp preserve the calendar values from the file in UTC,
+independent of the system time zone. Supported years range from 0001 to
+9999. Date uses midnight. Timestamp has millisecond precision. Time is a
+duration since midnight with no time zone. Its `Milliseconds()` value
+ranges from 0 to 86,399,999.
+
+Midnight (`time.Duration(0)`) and the first day (`time.Time{}`) are values.
+A NULL field returns `(nil, true)`. Invalid temporal values, including
+fractional milliseconds, cause a read error and stop iteration.
+
 ## Inspect the schema
 
 `Fields()` returns the columns in file order.
@@ -164,25 +226,57 @@ An unmapped byte in a field name makes `Open` return `ErrUndecodable`.
 An unmapped byte in a value makes `Read` return the same error.
 Use `errors.Is` to check wrapped errors.
 
-## Use a local checkout in another Go module
+## Use gopxlib in another Go module
 
-Downloading the Go module alone leaves the native dependency unbuilt.
-For local development, place your application next to the `gopxlib`
-checkout and run `make check` in that checkout.
+The Go module uses cgo. You also need the pxlib headers and library for
+your target. The following commands build them on Linux or macOS using
+a checkout of the same gopxlib revision as your application.
 
-Import `github.com/GvozdevAD/gopxlib` in your application and update
-the database path for its working directory. Run these commands from
-the application directory containing its own `go.mod`.
+Run the commands from your application's module directory after importing
+`github.com/GvozdevAD/gopxlib` in your code. Set `repo` to an absolute path
+without spaces. Use the same shell for all steps.
 
 ```sh
-go mod edit -replace=github.com/GvozdevAD/gopxlib=../gopxlib
-go mod tidy
-go build -tags=px_static .
+repo=/path/to/gopxlib
+target="$(go env GOHOSTOS)-$(go env GOHOSTARCH)"
 ```
 
-The local `replace` directive points Go to the checkout where pxlib was
-built. The `px_static` tag links pxlib into the executable. To use the local
-shared library during development, run `go build .` without the tag.
+For a local development checkout, point the Go module at that checkout.
+Skip this step if your `go.mod` already requires the published version
+you intend to build.
+
+```sh
+go mod edit "-replace=github.com/GvozdevAD/gopxlib=$repo"
+go mod tidy
+```
+
+To link pxlib into your application, run
+
+```sh
+make -C "$repo" MODE=static native
+b="$repo/.build/$target/static"
+CGO_ENABLED=1 CGO_CPPFLAGS="-I$b/include" CGO_LDFLAGS="-L$b/lib" \
+  go build -tags=px_static,px_make -ldflags=-linkmode=external -o app .
+```
+
+For dynamic linking, build the shared library and copy it next to `app`.
+The loader path below lets the executable find it after both files move.
+
+```sh
+make -C "$repo" MODE=dynamic native
+b="$repo/.build/$target/dynamic"
+case "$(go env GOHOSTOS)" in
+  linux)  lib=libpx.so;    origin='$ORIGIN' ;;
+  darwin) lib=libpx.dylib; origin='@loader_path' ;;
+esac
+CGO_ENABLED=1 CGO_CPPFLAGS="-I$b/include" CGO_LDFLAGS="-L$b/lib" \
+  go build -tags=px_make \
+    -ldflags="-linkmode=external -extldflags=-Wl,-rpath,$origin" -o app .
+cp "$b/lib/$lib" .
+```
+
+The `px_make` tag disables the development paths in the checkout.
+The [consumer](consumer/) module demonstrates the public API.
 
 ## Build the sample CLI
 
@@ -196,6 +290,23 @@ Run these targets from the gopxlib repository root.
 Builds go to `dist/<os>-<arch>/<mode>/`. For a dynamic build, keep the shared
 library alongside the executable. Static linking here applies to pxlib.
 The executable may still depend on system libraries.
+
+`make check-consumer` additionally builds and runs the external `consumer/`
+module in both modes, outside the repository, and verifies the resulting
+links with `otool`/`readelf`.
+
+## Compatibility
+
+- Read-only access to unencrypted Paradox tables, as supported by pxlib 0.6.10.
+- Field types: see the table at the top of this file. Graphic, OLE, and
+  formatted memo fields are reported by `Fields()` but return
+  `ErrUnsupported` on read.
+- Memo/BLOB: unencrypted tables with the 4 KiB MB layout of pxlib 0.6.10.
+- Encodings: CP850, CP866, Windows-1251, Windows-1252, plus ASCII fallback.
+- The checked-in DB samples use the Paradox 7 file layout
+  (`fileVersionID = 12`, `fileType = 2`). Compatibility with Paradox 5,
+  indexed tables (type 0), and other layouts still needs independent samples.
+- Platform verification requires running the built binaries on that platform.
 
 ## License
 

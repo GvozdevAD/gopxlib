@@ -51,6 +51,35 @@ static int64_t opened_file_size(FILE *fp) {
 #endif
 }
 
+// pxlib 0.6.10 get_px_head checks for a negative read result. A file
+// stream can instead return a positive short count. Check the same FILE
+// before PX_boot and PX_open_fp. Keep record truncation checks in Read.
+static const char *check_db_header(FILE *fp, int64_t file_size) {
+    // On-disk TPxHeader and TPxDataHeader in pxlib's src/fileformat.h.
+    enum { base_bytes = 0x58, data_bytes = 0x20, version_offset = 0x39 };
+    unsigned char base[base_bytes];
+    if (file_size < base_bytes)
+        return "truncated Paradox base header";
+    if (fread(base, 1, sizeof base, fp) != sizeof base)
+        return "cannot read Paradox base header";
+
+    const unsigned int declared = base[2] | ((unsigned int)base[3] << 8);
+    const unsigned int version = base[version_offset];
+    unsigned int minimum = base_bytes;
+    // File version IDs 5 through 12 map to Paradox 4.0 through 7.0 in
+    // this reader. Both indexed and non-indexed DBs have an extension.
+    if ((base[4] == pxfFileTypIndexDB || base[4] == pxfFileTypNonIndexDB) &&
+        version >= 5 && version <= 12)
+        minimum += data_bytes;
+    if (declared < minimum)
+        return "declared Paradox header is too small";
+    if (declared > file_size)
+        return "declared Paradox header extends beyond end of file";
+    if (fseek(fp, 0, SEEK_SET) != 0)
+        return "cannot rewind Paradox header";
+    return NULL;
+}
+
 static void capture(pxdoc_t *doc, int type, const char *msg, void *data) {
     (void)doc;
     gpx_table *t = (gpx_table *)data;
@@ -96,6 +125,12 @@ gpx_table *gpx_table_open(const char *path) {
         t->status = GPX_ERR_OPEN_FAILED;
         snprintf(t->message, sizeof t->message, "cannot determine table size");
         return t; // The caller releases fp via gpx_table_close.
+    }
+    const char *header_error = check_db_header(fp, t->opened_size);
+    if (header_error) {
+        t->status = GPX_ERR_OPEN_FAILED;
+        snprintf(t->message, sizeof t->message, "%s", header_error);
+        return t; // gpx_table_close owns fp even if pxlib never started.
     }
     boot();
 
@@ -253,8 +288,11 @@ int gpx_field_long(const gpx_table *t, const char *buf, int fieldno, int *isnull
         return -1;
     if (field_span(t, fieldno, &off, &len, &ftype) < 0)
         return -1;
-    // Long and AutoInc are both 4-byte integers decoded by PX_get_data_long.
-    if ((ftype != pxfLong && ftype != pxfAutoInc) || len != 4 || off + 4 > PX_get_recordsize(t->doc))
+    // Long, AutoInc, Date and Time are all 4-byte integers decoded by
+    // PX_get_data_long; only the Paradox type code differs.
+    if ((ftype != pxfLong && ftype != pxfAutoInc && ftype != pxfDate &&
+         ftype != pxfTime) ||
+        len != 4 || off + 4 > PX_get_recordsize(t->doc))
         return -1;
     long v = 0;
     int r = PX_get_data_long(t->doc, (char *)buf + off, len, &v);
@@ -320,7 +358,10 @@ int gpx_field_double(const gpx_table *t, const char *buf, int fieldno, int *isnu
         return -1;
     if (field_span(t, fieldno, &off, &len, &ftype) < 0)
         return -1;
-    if (ftype != pxfNumber || len != 8 || off + 8 > PX_get_recordsize(t->doc))
+    // Number, Currency and Timestamp are all 8-byte IEEE-754 doubles read
+    // by PX_get_data_double; only the Paradox type code differs.
+    if ((ftype != pxfNumber && ftype != pxfCurrency && ftype != pxfTimestamp) ||
+        len != 8 || off + 8 > PX_get_recordsize(t->doc))
         return -1;
     double v = 0;
     int r = PX_get_data_double(t->doc, (char *)buf + off, len, &v);
@@ -333,6 +374,58 @@ int gpx_field_double(const gpx_table *t, const char *buf, int fieldno, int *isnu
         return -1;
     *isnull = 0;
     *value = v;
+    return 0;
+}
+
+int gpx_field_bcd(const gpx_table *t, const char *buf, int fieldno, void *out17) {
+    int off, len, ftype;
+    if (!t || !t->doc || !buf || !out17)
+        return -1;
+    if (field_span(t, fieldno, &off, &len, &ftype) < 0)
+        return -1;
+    // BCD is a fixed 17-byte field. Copy the raw bytes; the Go side decodes
+    // the sign, scale, and 32 packed decimal digits without any locale.
+    if (ftype != pxfBCD || len != 17 || off + 17 > PX_get_recordsize(t->doc))
+        return -1;
+    memcpy(out17, buf + off, 17);
+    return 0;
+}
+
+int gpx_field_bytes(const gpx_table *t, const char *buf, int fieldno, void *out, int cap, int *len) {
+    int off, flen, ftype;
+    if (!t || !t->doc || !buf || !out || cap <= 0)
+        return -1;
+    if (field_span(t, fieldno, &off, &flen, &ftype) < 0)
+        return -1;
+    // Bytes is fixed-width binary. Return the whole field, even when it is
+    // all zeros; Paradox does not reliably distinguish a binary NULL here.
+    if (ftype != pxfBytes || flen <= 0 || flen > cap || off + flen > PX_get_recordsize(t->doc))
+        return -1;
+    memcpy(out, buf + off, (size_t)flen);
+    if (len)
+        *len = flen;
+    return 0;
+}
+
+int gpx_field_blob(const gpx_table *t, const char *buf, int fieldno, void *out, int cap) {
+    int off, flen, ftype;
+    if (!t || !t->doc || !buf || !out || cap <= 0)
+        return -1;
+    if (field_span(t, fieldno, &off, &flen, &ftype) < 0)
+        return -1;
+    if (!t->doc->px_head)
+        return -1;
+    // The external reader only supports plain MB files.
+    if (t->doc->px_head->px_encryption != 0)
+        return GPX_ERR_ENCRYPTED_BLOB;
+    // MemoBLOb and BLOb store a 10-byte descriptor at the end
+    // of the field (32-bit offset, 32-bit size, 16-bit modification number).
+    // Reject narrower fields and wrong types before copying; the Go side
+    // interprets the descriptor.
+    if ((ftype != pxfMemoBLOb && ftype != pxfBLOb) ||
+        flen < 10 || flen > cap || off + flen > PX_get_recordsize(t->doc))
+        return -1;
+    memcpy(out, buf + off, (size_t)flen);
     return 0;
 }
 

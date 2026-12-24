@@ -2,6 +2,7 @@ package gopxlib
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/GvozdevAD/gopxlib/internal/native"
 )
@@ -16,7 +17,7 @@ type Row struct {
 // rowValue is one decoded field of a Row. Value is nil for a NULL field.
 type rowValue struct {
 	name  string
-	value any // int32, int16, float64, bool or string; nil for NULL
+	value any // int32, int16, float64, bool, string, []byte, time.Time or time.Duration; nil for NULL
 }
 
 // Get returns the value of the field named name and whether the field is
@@ -27,9 +28,27 @@ type rowValue struct {
 // field returns an int16, a Number field returns a float64, a Logical field
 // returns a bool, and an Alpha field returns the stored string: significant
 // spaces are preserved and only the NUL padding is dropped.
+//
+// A Currency field returns a float64 that preserves the stored IEEE-754
+// double; a BCD field returns a decimal string with exactly Field.Scale
+// fractional digits (zero at scale 4 is "0.0000"); a Bytes field returns a
+// fresh []byte copy of the full fixed-width value on every call, including
+// leading and trailing zeros. A Date field returns a time.Time at 00:00:00
+// UTC; a Time field returns a time.Duration measured from midnight; a
+// Timestamp field returns a time.Time in UTC with millisecond precision.
+//
+// A Memo returns a UTF-8 string decoded using the table's data encoding.
+// Its length includes embedded NULs, line breaks and trailing spaces.
+// A BLOB returns a fresh []byte on each call. A zero-length Memo or BLOB
+// is reported as NULL.
 func (r Row) Get(name string) (any, bool) {
 	for _, v := range r.values {
 		if v.name == name {
+			// Bytes and BLOB fields return a fresh copy so the caller
+			// may mutate its slice without affecting the row or later reads.
+			if b, ok := v.value.([]byte); ok {
+				return slices.Clone(b), true
+			}
 			return v.value, true
 		}
 	}
@@ -53,8 +72,14 @@ func (t *Table) newRow(index int, vals []native.Value) (Row, error) {
 			row.values = append(row.values, rowValue{name: name, value: v.Long})
 		case v.Kind == native.KindShort:
 			row.values = append(row.values, rowValue{name: name, value: v.Short})
-		case v.Kind == native.KindNumber:
+		case v.Kind == native.KindNumber || v.Kind == native.KindCurrency:
 			row.values = append(row.values, rowValue{name: name, value: v.Number})
+		case v.Kind == native.KindMemoBLOB, v.Kind == native.KindBLOB:
+			value, err := t.readBlobValue(index, name, v)
+			if err != nil {
+				return Row{}, err
+			}
+			row.values = append(row.values, rowValue{name: name, value: value})
 		case v.Kind == native.KindLogical:
 			row.values = append(row.values, rowValue{name: name, value: v.Logical})
 		case v.Kind == native.KindAlpha:
@@ -63,9 +88,100 @@ func (t *Table) newRow(index int, vals []native.Value) (Row, error) {
 				return Row{}, fmt.Errorf("record %d: field %q: %w", index, name, err)
 			}
 			row.values = append(row.values, rowValue{name: name, value: s})
+		case v.Kind == native.KindBCD:
+			s, err := decodeBCD(v.BCD, v.Scale)
+			if err != nil {
+				return Row{}, fmt.Errorf("record %d: field %q: %w", index, name, err)
+			}
+			row.values = append(row.values, rowValue{name: name, value: s})
+		case v.Kind == native.KindBytes:
+			// A fresh copy each time so a later Get never sees earlier mutation.
+			row.values = append(row.values, rowValue{name: name, value: slices.Clone(v.Bytes)})
+		case v.Kind == native.KindDate:
+			t, err := dateFromDay(v.Long)
+			if err != nil {
+				return Row{}, fmt.Errorf("read record %d: field %q: %w", index, name, err)
+			}
+			row.values = append(row.values, rowValue{name: name, value: t})
+		case v.Kind == native.KindTime:
+			d, err := timeFromMillis(v.Long)
+			if err != nil {
+				return Row{}, fmt.Errorf("read record %d: field %q: %w", index, name, err)
+			}
+			row.values = append(row.values, rowValue{name: name, value: d})
+		case v.Kind == native.KindTimestamp:
+			t, err := timeFromStamp(v.Number)
+			if err != nil {
+				return Row{}, fmt.Errorf("read record %d: field %q: %w", index, name, err)
+			}
+			row.values = append(row.values, rowValue{name: name, value: t})
 		default:
 			return Row{}, fmt.Errorf("read record %d: field %q has type %s: %w", index, name, v.Kind, ErrUnsupported)
 		}
 	}
 	return row, nil
+}
+
+// decodeBCD renders a 17-byte Paradox BCD field as a decimal string with
+// exactly scale fractional digits, without rounding through float64.
+//
+// Layout (matching pxlib's PX_get_data_bcd): byte 0 holds the sign (bit 7
+// set means positive) and the scale (bits 0-5); bytes 1-16 hold 32 packed
+// decimal digits, most significant first. For a negative value every digit
+// nibble is stored complemented (d ^ 0x0F). A scale-0 field has no decimal
+// point. A field whose first byte is zero is NULL: PX_get_data_bcd checks
+// only that byte, and the caller reports it before this is reached; here it
+// would instead render as "0" (or "0.<zeros>").
+func decodeBCD(raw []byte, scale int) (string, error) {
+	if len(raw) != 17 {
+		return "", fmt.Errorf("BCD field must be 17 bytes, got %d", len(raw))
+	}
+	if scale < 0 || scale > 32 {
+		return "", fmt.Errorf("BCD field scale %d out of range", scale)
+	}
+	neg := raw[0]&0x80 == 0
+	if int(raw[0]&0x3f) != scale {
+		return "", fmt.Errorf("BCD value scale %d does not match field scale %d", raw[0]&0x3f, scale)
+	}
+	sign := byte(0)
+	if neg {
+		sign = 0x0f
+	}
+	digits := make([]byte, 32)
+	for i := range 32 {
+		var nibble byte
+		if i&1 == 0 {
+			nibble = (raw[1+i/2] >> 4) & 0x0f
+		} else {
+			nibble = raw[1+i/2] & 0x0f
+		}
+		d := nibble ^ sign
+		if d > 9 {
+			return "", fmt.Errorf("invalid BCD digit at position %d", i)
+		}
+		digits[i] = d
+	}
+	intLen := 32 - scale
+	i := 0
+	for i < intLen && digits[i] == 0 {
+		i++
+	}
+	b := make([]byte, 0, 1+len(digits))
+	if neg {
+		b = append(b, '-')
+	}
+	if i == intLen {
+		b = append(b, '0')
+	} else {
+		for ; i < intLen; i++ {
+			b = append(b, '0'+digits[i])
+		}
+	}
+	if scale > 0 {
+		b = append(b, '.')
+		for ; i < 32; i++ {
+			b = append(b, '0'+digits[i])
+		}
+	}
+	return string(b), nil
 }

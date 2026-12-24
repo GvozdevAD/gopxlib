@@ -11,9 +11,14 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  native:
+    name: ${{ matrix.os }} · static + dynamic
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,11 +28,20 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Check static and dynamic builds
+      - name: Check static and dynamic builds (CLI, vet, tests)
         run: make check
 
-      - name: Run Go race detector (static)
+      - name: Race detector (static)
         run: make race MODE=static
 
-      - name: Run Go race detector (dynamic)
+      - name: Race detector (dynamic)
         run: make race MODE=dynamic
+
+      - name: Modern Go (static)
+        run: make modern MODE=static
+
+      - name: Modern Go (dynamic)
+        run: make modern MODE=dynamic
+
+      - name: External consumer module, static and dynamic
+        run: make check-consumer

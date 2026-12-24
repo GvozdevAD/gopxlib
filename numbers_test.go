@@ -56,10 +56,9 @@ func fieldVal(t *testing.T, row gopxlib.Row, name string, want any) {
 	}
 }
 
-// checkRecord verifies every field of one record against an expected value.
-func checkRecord(t *testing.T, tbl *gopxlib.Table, index int, w wantRec) {
+// checkNumericRow checks presence, concrete type and value, including NULL.
+func checkNumericRow(t *testing.T, row gopxlib.Row, w wantRec) {
 	t.Helper()
-	row := getRow(t, tbl, index)
 	fieldVal(t, row, "S", w.s)
 	fieldVal(t, row, "L", w.l)
 	fieldVal(t, row, "A", w.a)
@@ -74,7 +73,7 @@ func checkRecord(t *testing.T, tbl *gopxlib.Table, index int, w wantRec) {
 func TestNumbersReadDecodesEveryFieldWithExactTypeAndValue(t *testing.T) {
 	tbl := openFixture(t, "numbers.db")
 	for index, w := range numbersRecords {
-		checkRecord(t, tbl, index, w)
+		checkNumericRow(t, getRow(t, tbl, index), w)
 	}
 }
 
@@ -173,75 +172,20 @@ func TestNumbersFloat64Precision(t *testing.T) {
 // checks that the five records arrive in file order with the correct values.
 func TestNumbersRowsVisitsAllRecordsInOrder(t *testing.T) {
 	tbl := openFixture(t, "numbers.db")
-	var seen []wantRec
-	err := iterateRows(t, tbl, func(row gopxlib.Row) bool {
-		seen = append(seen, wantRec{
-			s: numericOrNil(t, row, "S", int16(0)),
-			l: numericOrNil(t, row, "L", int32(0)),
-			a: numericOrNil(t, row, "A", int32(0)),
-			f: numericOrNil(t, row, "F", false),
-			n: numericOrNil(t, row, "N", 0.0),
-		})
-		return true
-	})
-	if err != nil {
-		t.Fatalf("iterate rows: %v", err)
-	}
-	if len(seen) != len(numbersRecords) {
-		t.Fatalf("rows: got %d records, want %d", len(seen), len(numbersRecords))
-	}
-	for i := range seen {
-		if !reflect.DeepEqual(seen[i], numbersRecords[i]) {
-			t.Fatalf("row %d: got %+v, want %+v", i, seen[i], numbersRecords[i])
-		}
-	}
-}
-
-// numericOrNil reads a field and normalises its present value to the expected
-// concrete type, or nil for a NULL. Used only by the Rows test to rebuild a
-// comparable wantRec.
-func numericOrNil(t *testing.T, row gopxlib.Row, name string, probe any) any {
-	t.Helper()
-	v, ok := row.Get(name)
-	if !ok || v == nil {
-		return nil
-	}
-	switch probe.(type) {
-	case int16:
-		if x, is := v.(int16); is {
-			return x
-		}
-	case int32:
-		if x, is := v.(int32); is {
-			return x
-		}
-	case bool:
-		if x, is := v.(bool); is {
-			return x
-		}
-	case float64:
-		if x, is := v.(float64); is {
-			return x
-		}
-	}
-	t.Fatalf("field %q: unexpected type %T", name, v)
-	return nil
-}
-
-// iterateRows ranges over Rows and reports the first error, if any.
-func iterateRows(t *testing.T, tbl *gopxlib.Table, fn func(gopxlib.Row) bool) error {
-	t.Helper()
-	var firstErr error
+	seen := 0
 	for row, err := range tbl.Rows() {
 		if err != nil {
-			firstErr = err
-			break
+			t.Fatalf("row %d: %v", seen, err)
 		}
-		if !fn(row) {
-			break
+		if seen >= len(numbersRecords) {
+			t.Fatalf("unexpected extra row at index %d", seen)
 		}
+		checkNumericRow(t, row, numbersRecords[seen])
+		seen++
 	}
-	return firstErr
+	if seen != len(numbersRecords) {
+		t.Fatalf("rows: got %d records, want %d", seen, len(numbersRecords))
+	}
 }
 
 // TestNumbersRowSurvivesClose reads a record, closes the table, and still
@@ -262,19 +206,17 @@ func TestNumbersRowSurvivesClose(t *testing.T) {
 	fieldVal(t, row, "N", -13.25)
 }
 
-// TestNumbersMixedSupportedAndUnsupportedReportsErrUnsupported changes the
-// N field type to BCD (0x17) in a copy and requires Read to fail with
-// ErrUnsupported. The four supported numeric fields must not be decoded as a
-// side effect of the failure.
+// Use an unknown type that preserves the 8-byte width of N. A BCD field
+// always occupies 17 bytes, which would invalidate this 19-byte record.
 func TestNumbersMixedSupportedAndUnsupportedReportsErrUnsupported(t *testing.T) {
 	data := readFile(t, "testdata/numbers.db")
 	// Paradox 7.0 layout: field records start at 0x78 as (fType, fLen) pairs.
 	// N is the fifth field, so its fType is at 0x80. Pin the fixture first.
 	const nTypeOff = 0x80
-	if got, want := data[nTypeOff], byte(0x06); got != want {
-		t.Fatalf("numbers.db fixture changed: byte 0x%02X = 0x%02X, want N.fType 0x%02X", nTypeOff, got, want)
+	if len(data) < nTypeOff+2 || data[nTypeOff] != 0x06 || data[nTypeOff+1] != 8 {
+		t.Fatal("numbers.db layout changed: expected N to be an 8-byte Number")
 	}
-	data[nTypeOff] = 0x17 // pxfBCD, still unsupported
+	data[nTypeOff] = 0x30 // Same unknown code as the schema test.
 	path := writeCopy(t, data)
 
 	tbl, err := gopxlib.Open(path)
@@ -283,7 +225,14 @@ func TestNumbersMixedSupportedAndUnsupportedReportsErrUnsupported(t *testing.T) 
 	}
 	defer tbl.Close()
 
+	fields, err := tbl.Fields()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 5 || fields[4].Kind != gopxlib.KindUnknown || fields[4].Size != 8 {
+		t.Fatalf("unexpected patched schema: %+v", fields)
+	}
 	if _, err := tbl.Read(0); !errors.Is(err, gopxlib.ErrUnsupported) {
-		t.Fatalf("read record with BCD field: got %v, want ErrUnsupported", err)
+		t.Fatalf("read record with unknown field: got %v, want ErrUnsupported", err)
 	}
 }

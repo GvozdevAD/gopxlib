@@ -18,21 +18,29 @@ const (
 	KindShort = native.KindShort
 	// KindLong is a 32-bit integer field.
 	KindLong = native.KindLong
-	// KindCurrency is a four-decimal-place amount field.
+	// KindCurrency is a monetary value stored as a double.
 	KindCurrency = native.KindCurrency
 	// KindNumber is a double-precision number field.
 	KindNumber = native.KindNumber
 	// KindLogical is a boolean field.
 	KindLogical = native.KindLogical
-	// KindMemoBLOB is a text memo stored in an .mb file.
+	// KindMemoBLOB is a text memo field. Read values decode to a UTF-8
+	// string with the data encoding, or to NULL. The value is stored
+	// inline in the record or externally in a .mb/.MB file; see
+	// WithBlobFile.
 	KindMemoBLOB = native.KindMemoBLOB
-	// KindBLOB is a binary field stored in an .mb file.
+	// KindBLOB is a binary field. Read values return an independent []byte
+	// copy of the stored value, or NULL. The value is stored inline in the
+	// record or externally in a .mb/.MB file; see WithBlobFile.
 	KindBLOB = native.KindBLOB
-	// KindFmtMemoBLOB is a formatted memo field.
+	// KindFmtMemoBLOB is a formatted memo field. Read values are not
+	// supported and the read fails with ErrUnsupported.
 	KindFmtMemoBLOB = native.KindFmtMemoBLOB
-	// KindOLE is an OLE object field.
+	// KindOLE is an OLE object field. Read values are not supported and the
+	// read fails with ErrUnsupported.
 	KindOLE = native.KindOLE
-	// KindGraphic is a graphic field.
+	// KindGraphic is a graphic field. Read values are not supported and the
+	// read fails with ErrUnsupported.
 	KindGraphic = native.KindGraphic
 	// KindTime is a time-of-day field.
 	KindTime = native.KindTime
@@ -40,9 +48,9 @@ const (
 	KindTimestamp = native.KindTimestamp
 	// KindAutoInc is an auto-increment field.
 	KindAutoInc = native.KindAutoInc
-	// KindBCD is a binary-coded decimal field.
+	// KindBCD is a binary-coded decimal field read as a string with the declared scale.
 	KindBCD = native.KindBCD
-	// KindBytes is a fixed-length binary field.
+	// KindBytes is a fixed-length binary field read as a byte slice.
 	KindBytes = native.KindBytes
 )
 

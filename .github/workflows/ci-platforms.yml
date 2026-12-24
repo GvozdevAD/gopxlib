@@ -1,0 +1,184 @@
+name: CI · macOS + Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macos-latest · static + dynamic
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Check static and dynamic builds (CLI, vet, tests)
+        run: make check
+
+      - name: Race detector (static)
+        run: make race MODE=static
+
+      - name: Race detector (dynamic)
+        run: make race MODE=dynamic
+
+      - name: Modern Go (static)
+        run: make modern MODE=static
+
+      - name: Modern Go (dynamic)
+        run: make modern MODE=dynamic
+
+      - name: External consumer module, static and dynamic
+        run: make check-consumer
+
+  windows-build:
+    name: Windows amd64 · MinGW cross build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install MinGW-w64 (x86_64-w64-mingw32-gcc)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix mingw-w64-x86-64-dev
+          x86_64-w64-mingw32-gcc --version
+          x86_64-w64-mingw32-objdump --version
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build static Windows binary
+        run: make windows-static
+
+      - name: Build dynamic Windows binary
+        run: make windows-dynamic
+
+      - name: Upload Windows binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-amd64
+          path: dist/windows-amd64
+          if-no-files-found: error
+
+  windows-run:
+    name: Windows amd64 · native run
+    runs-on: windows-latest
+    timeout-minutes: 20
+    needs: windows-build
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download Windows binaries
+        uses: actions/download-artifact@v7
+        with:
+          name: windows-amd64
+          path: artifacts
+
+      - name: Assert no system pxlib is present
+        shell: pwsh
+        run: |
+          $candidates = @("$env:SystemRoot\System32\px.dll")
+          $cmd = Get-Command px.dll -ErrorAction SilentlyContinue
+          if ($cmd) { $candidates += $cmd.Source }
+          foreach ($c in $candidates) {
+            if ($c -and (Test-Path $c)) { throw "unexpected system pxlib: $c" }
+          }
+          Write-Host "no system px.dll found"
+
+      - name: Run static and dynamic binaries in clean directories
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          function Invoke-Limited {
+            param([string]$Exe, [string]$Dir, [string[]]$ExeArgs, [int]$TimeoutSeconds = 60)
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $Exe
+            $psi.WorkingDirectory = $Dir
+            foreach ($a in $ExeArgs) { [void]$psi.ArgumentList.Add($a) }
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.UseShellExecute = $false
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            $stdout = $proc.StandardOutput.ReadToEndAsync()
+            $stderr = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+              if (-not $proc.HasExited) { $proc.Kill() }
+              [void]$proc.WaitForExit(2000)
+              throw "timeout after ${TimeoutSeconds}s: $Exe"
+            }
+            [pscustomobject]@{
+              Code = $proc.ExitCode
+              Out  = $stdout.GetAwaiter().GetResult()
+              Err  = $stderr.GetAwaiter().GetResult()
+            }
+          }
+
+          function Assert-Run {
+            param($R, [string]$Name, [int]$Code, $Out, $Err)
+            if ($R.Code -ne $Code) { throw "${Name}: exit $($R.Code), want $Code; stderr: $($R.Err)" }
+            $norm = ($R.Out -replace "`r`n", "`n")
+            if (-not [string]::Equals($norm, $Out, [StringComparison]::Ordinal)) {
+              throw "${Name}: stdout mismatch:`n--- got ---`n$($R.Out)`n--- want ---`n$Out"
+            }
+            if ($Err -ne $null) {
+              if ([string]::IsNullOrEmpty($R.Err)) { throw "${Name}: stderr is empty, want match '$Err'" }
+              if ($R.Err -notmatch $Err) { throw "${Name}: stderr '$($R.Err)' does not match '$Err'" }
+            } elseif (-not [string]::IsNullOrEmpty($R.Err)) {
+              throw "${Name}: non-empty stderr: $($R.Err)"
+            }
+            Write-Host "PASS $Name (exit $Code)"
+          }
+
+          $wantPeople = "fields=2 records=3`nrecord 0`nID    13`nNAME  Ada`nrecord 1`nID    87`nNAME  Boris`nrecord 2`nID    50`nNAME  Clara`n"
+
+          $base = Join-Path $env:RUNNER_TEMP "gopxlib-windows-run"
+          if (Test-Path $base) { Remove-Item -Recurse -Force $base }
+
+          $staticDir = Join-Path $base "static"
+          New-Item -ItemType Directory -Force $staticDir | Out-Null
+          Copy-Item "artifacts\static\pxprobe.exe" $staticDir
+          if (Test-Path (Join-Path $staticDir "px.dll")) { throw "px.dll must not be present for the static run" }
+
+          $dynamicDir = Join-Path $base "dynamic"
+          New-Item -ItemType Directory -Force $dynamicDir | Out-Null
+          Copy-Item "artifacts\dynamic\pxprobe.exe" $dynamicDir
+          Copy-Item "artifacts\dynamic\px.dll" $dynamicDir
+
+          # Defect check: the dynamic binary without px.dll must not run.
+          $brokenDir = Join-Path $base "dynamic-no-dll"
+          New-Item -ItemType Directory -Force $brokenDir | Out-Null
+          Copy-Item "artifacts\dynamic\pxprobe.exe" $brokenDir
+          $broken = Invoke-Limited (Join-Path $brokenDir "pxprobe.exe") $brokenDir @()
+          # The Windows loader reports STATUS_DLL_NOT_FOUND as a signed exit code.
+          if ($broken.Code -ne [int]0xC0000135) {
+            throw "dynamic binary without px.dll exited $($broken.Code), want STATUS_DLL_NOT_FOUND"
+          }
+          Write-Host "PASS dynamic without px.dll fails (exit $($broken.Code))"
+
+          $emptyDb = Join-Path (Get-Location) "testdata\empty.db"
+          $peopleDb = Join-Path (Get-Location) "testdata\people.db"
+
+          foreach ($dir in @($staticDir, $dynamicDir)) {
+            $label = Split-Path $dir -Leaf
+            $exe = Join-Path $dir "pxprobe.exe"
+            Assert-Run (Invoke-Limited $exe $dir @()) "[$label] version" 0 "pxlib 0.6.10`n" $null
+            Assert-Run (Invoke-Limited $exe $dir @($emptyDb)) "[$label] empty" 0 "fields=1 records=0`n" $null
+            Assert-Run (Invoke-Limited $exe $dir @($peopleDb)) "[$label] people" 0 $wantPeople $null
+            Assert-Run (Invoke-Limited $exe $dir @((Join-Path $dir "absent-table.db"))) "[$label] missing" 1 "" "absent-table[.]db.*(no such file|not exist)"
+            Assert-Run (Invoke-Limited $exe $dir @($emptyDb, "extra")) "[$label] usage" 2 "" '^usage: pxprobe \[table\.db\]\r?\n$'
+          }
+          Write-Host "windows-run: all checks passed"

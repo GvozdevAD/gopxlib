@@ -58,10 +58,11 @@ ENV_GO = CGO_ENABLED=1 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) CC="$(CC)" \
 BIN := $(OUT)/$(NAME)$(EXT)
 
 .PHONY: help static dynamic windows-static windows-dynamic test test-static test-dynamic \
-        native build check check-static check-dynamic verify vet race run-tests
+        native build check check-static check-dynamic verify vet race run-tests check-consumer
 help:
 	@echo 'make static | dynamic | windows-static | windows-dynamic'
 	@echo 'make test | test-static | test-dynamic | check | race MODE=static'
+	@echo 'make check-consumer (external module, both modes)'
 	@echo 'make verify MODE=static TARGET_OS=windows TARGET_ARCH=amd64'
 	@echo 'Override MAIN=./cmd/myapp NAME=myapp to build your own executable.'
 
@@ -119,11 +120,15 @@ modern:
 
 smoke: check-host verify
 ifeq ($(MAIN),./cmd/pxprobe)
-	@test "$$("$(BIN)")" = 'pxlib 0.6.10'
-	@test "$$("$(BIN)" testdata/people.db)" = 'fields=2 records=3'
-	@echo "pxprobe: version and header OK ($(MODE))"
+	@sh build/check-cli.sh "$(BIN)" "$(CURDIR)/testdata"
 endif
 
 check: check-static check-dynamic
 check-static check-dynamic: $(ARCHIVE)
 	@$(MAKE) MODE=$(@:check-%=%) smoke vet run-tests
+
+check-consumer:
+	@$(MAKE) MODE=static native
+	@$(MAKE) MODE=dynamic native
+	@sh build/check-consumer.sh "$(CURDIR)" static "$(HOST_OS)-$(HOST_ARCH)"
+	@sh build/check-consumer.sh "$(CURDIR)" dynamic "$(HOST_OS)-$(HOST_ARCH)"
