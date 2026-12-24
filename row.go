@@ -17,7 +17,7 @@ type Row struct {
 // rowValue is one decoded field of a Row. Value is nil for a NULL field.
 type rowValue struct {
 	name  string
-	value any // int32, int16, float64, bool, string or []byte; nil for NULL
+	value any // int32, int16, float64, bool, string, []byte, time.Time or time.Duration; nil for NULL
 }
 
 // Get returns the value of the field named name and whether the field is
@@ -33,7 +33,9 @@ type rowValue struct {
 // double; a BCD field returns a decimal string with exactly Field.Scale
 // fractional digits (zero at scale 4 is "0.0000"); a Bytes field returns a
 // fresh []byte copy of the full fixed-width value on every call, including
-// leading and trailing zeros.
+// leading and trailing zeros. A Date field returns a time.Time at 00:00:00
+// UTC; a Time field returns a time.Duration measured from midnight; a
+// Timestamp field returns a time.Time in UTC with millisecond precision.
 func (r Row) Get(name string) (any, bool) {
 	for _, v := range r.values {
 		if v.name == name {
@@ -84,6 +86,24 @@ func (t *Table) newRow(index int, vals []native.Value) (Row, error) {
 		case v.Kind == native.KindBytes:
 			// A fresh copy each time so a later Get never sees earlier mutation.
 			row.values = append(row.values, rowValue{name: name, value: slices.Clone(v.Bytes)})
+		case v.Kind == native.KindDate:
+			t, err := dateFromDay(v.Long)
+			if err != nil {
+				return Row{}, fmt.Errorf("read record %d: field %q: %w", index, name, err)
+			}
+			row.values = append(row.values, rowValue{name: name, value: t})
+		case v.Kind == native.KindTime:
+			d, err := timeFromMillis(v.Long)
+			if err != nil {
+				return Row{}, fmt.Errorf("read record %d: field %q: %w", index, name, err)
+			}
+			row.values = append(row.values, rowValue{name: name, value: d})
+		case v.Kind == native.KindTimestamp:
+			t, err := timeFromStamp(v.Number)
+			if err != nil {
+				return Row{}, fmt.Errorf("read record %d: field %q: %w", index, name, err)
+			}
+			row.values = append(row.values, rowValue{name: name, value: t})
 		default:
 			return Row{}, fmt.Errorf("read record %d: field %q has type %s: %w", index, name, v.Kind, ErrUnsupported)
 		}

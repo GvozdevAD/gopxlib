@@ -253,8 +253,11 @@ int gpx_field_long(const gpx_table *t, const char *buf, int fieldno, int *isnull
         return -1;
     if (field_span(t, fieldno, &off, &len, &ftype) < 0)
         return -1;
-    // Long and AutoInc are both 4-byte integers decoded by PX_get_data_long.
-    if ((ftype != pxfLong && ftype != pxfAutoInc) || len != 4 || off + 4 > PX_get_recordsize(t->doc))
+    // Long, AutoInc, Date and Time are all 4-byte integers decoded by
+    // PX_get_data_long; only the Paradox type code differs.
+    if ((ftype != pxfLong && ftype != pxfAutoInc && ftype != pxfDate &&
+         ftype != pxfTime) ||
+        len != 4 || off + 4 > PX_get_recordsize(t->doc))
         return -1;
     long v = 0;
     int r = PX_get_data_long(t->doc, (char *)buf + off, len, &v);
@@ -320,9 +323,10 @@ int gpx_field_double(const gpx_table *t, const char *buf, int fieldno, int *isnu
         return -1;
     if (field_span(t, fieldno, &off, &len, &ftype) < 0)
         return -1;
-    // Number and Currency are both 8-byte IEEE-754 doubles read by
-    // PX_get_data_double; only the Paradox type code differs.
-    if ((ftype != pxfNumber && ftype != pxfCurrency) || len != 8 || off + 8 > PX_get_recordsize(t->doc))
+    // Number, Currency and Timestamp are all 8-byte IEEE-754 doubles read
+    // by PX_get_data_double; only the Paradox type code differs.
+    if ((ftype != pxfNumber && ftype != pxfCurrency && ftype != pxfTimestamp) ||
+        len != 8 || off + 8 > PX_get_recordsize(t->doc))
         return -1;
     double v = 0;
     int r = PX_get_data_double(t->doc, (char *)buf + off, len, &v);

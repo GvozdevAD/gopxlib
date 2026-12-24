@@ -53,15 +53,17 @@ void gpx_record_free(char *buf);
  * pxlib, so a mismatched field fails without a C call.
  *
  * gpx_field_long: *isnull is set to 1 for a NULL field, otherwise *value
- * receives the 32-bit value. Accepts Long and AutoInc fields; both are
- * 4-byte integers decoded by PX_get_data_long.
+ * receives the 32-bit value. Accepts Long, AutoInc, Date and Time fields;
+ * all four are 4-byte integers decoded by PX_get_data_long (Date is a
+ * serial day number, Time is whole milliseconds past midnight).
  * gpx_field_short: *isnull is set to 1 for a NULL field, otherwise *value
  * receives the 16-bit value.
  * gpx_field_byte: *isnull is set to 1 for a NULL field, otherwise *value
  * receives the decoded byte (0 for a false Logical, nonzero for true).
  * gpx_field_double: *isnull is set to 1 for a NULL field, otherwise *value
- * receives the double. Accepts Number and Currency fields; both are
- * 8-byte IEEE-754 doubles decoded by PX_get_data_double.
+ * receives the double. Accepts Number, Currency and Timestamp fields; all
+ * three are 8-byte IEEE-754 doubles decoded by PX_get_data_double (a
+ * Timestamp is one double holding whole milliseconds from 0001-01-01).
  * gpx_field_bcd: copies the 17 raw bytes of a BCD field into the caller's
  * buffer (the Go side decodes the digits and scale).
  * gpx_field_bytes: copies the raw bytes of a Bytes field into the caller's

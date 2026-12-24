@@ -85,7 +85,7 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 		name := C.GoString(f.name)
 		kind := KindFromCode(byte(f.code))
 		switch kind {
-		case KindLong, KindAutoInc:
+		case KindLong, KindAutoInc, KindDate, KindTime:
 			var isnull C.int
 			var v C.long
 			if C.gpx_field_long(t.c, buf, i, &isnull, &v) != 0 {
@@ -107,7 +107,7 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 			} else {
 				out = append(out, Value{Name: name, Kind: kind, Short: int16(v)})
 			}
-		case KindNumber, KindCurrency:
+		case KindNumber, KindCurrency, KindTimestamp:
 			var isnull C.int
 			var v C.double
 			if C.gpx_field_double(t.c, buf, i, &isnull, &v) != 0 {

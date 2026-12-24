@@ -14,6 +14,9 @@ Read Paradox `.db` files from Go. gopxlib uses [pxlib](https://pxlib.sourceforge
 | Currency | `float64` |
 | BCD | `string` with exactly `Field.Scale` fractional digits |
 | Bytes | `[]byte` of length `Field.Size` |
+| Date | `time.Time` at midnight UTC |
+| Time | `time.Duration` (milliseconds since midnight) |
+| Timestamp | `time.Time` with millisecond precision, UTC |
 
 `Fields()` also reports other field types. Reading a record that contains an
 unsupported type returns `ErrUnsupported`.
@@ -128,6 +131,14 @@ For Bytes, each call to `Get` returns an independent copy of the entire
 fixed-width field, including leading and trailing zeros. An all-zero field
 returns a slice of zeros. The reader cannot distinguish that byte pattern
 from a binary NULL stored in the same form.
+
+Date, Time, and Timestamp are decoded to UTC and are not converted to the
+local timezone. A Date is the calendar day at midnight UTC. A Time is the
+millisecond offset from midnight as a `time.Duration` (0 to 86_399_999). A
+Timestamp is a `time.Time` with millisecond precision. Midnight
+(`time.Duration(0)`) and the first day (`time.Time{}`) are values, not NULL;
+a NULL field still returns `(nil, true)`. Out-of-range or fractional values
+are a read error (not `ErrUnsupported`) and stop a `Rows()` iteration.
 
 ## Inspect the schema
 
