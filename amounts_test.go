@@ -120,6 +120,49 @@ func TestAmountsGetReturnsIndependentBytes(t *testing.T) {
 	checkAmountRecord(t, snapshot, 0)
 }
 
+// A zero-length Bytes field must decode to an empty (non-nil) []byte on every
+// access without panicking, and must not disturb the other fields. The fixture
+// has no such column, so shrink TAIL from 2 to 0 bytes in an isolated copy.
+// (pxlib keeps the 53-byte record size; the two trailing bytes become padding.)
+func TestAmountsZeroLengthBytes(t *testing.T) {
+	raw := readFile(t, "testdata/amounts.db")
+	if len(raw) != 4096 || binary.LittleEndian.Uint16(raw[:2]) != 53 || raw[0x83] != 2 {
+		t.Fatal("unexpected amounts.db layout")
+	}
+	raw[0x83] = 0 // TAIL size 2 -> 0
+	tbl, err := gopxlib.Open(writeCopy(t, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tbl.Close()
+
+	fields, err := tbl.Fields()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fields[5].Name != "TAIL" || fields[5].Kind != gopxlib.KindBytes || fields[5].Size != 0 {
+		t.Fatalf("TAIL field = %+v, want zero-length Bytes", fields[5])
+	}
+
+	for i, w := range amountRecords {
+		row := getRow(t, tbl, i)
+		for _, f := range []struct {
+			name  string
+			value any
+		}{
+			{"ID", w.id}, {"PRICE", w.price}, {"DATA", w.data}, {"EXACT", w.exact}, {"WHOLE", w.whole},
+		} {
+			v, ok := row.Get(f.name)
+			if !ok || !reflect.DeepEqual(v, f.value) {
+				t.Errorf("row %d %s = (%#v, %v), want (%#v, true)", i, f.name, v, ok, f.value)
+			}
+		}
+		if v, ok := row.Get("TAIL"); !ok || len(v.([]byte)) != 0 {
+			t.Errorf("row %d TAIL = (%#v, %v), want empty []byte, true", i, v, ok)
+		}
+	}
+}
+
 // Edit only row 1 in an isolated copy of the known amounts.db fixture.
 // Its first row remains valid. No arbitrary table offsets are used by the reader.
 func TestAmountsInvalidBCDStopsIteration(t *testing.T) {
