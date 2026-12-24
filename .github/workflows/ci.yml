@@ -119,9 +119,11 @@ jobs:
             $proc = [System.Diagnostics.Process]::Start($psi)
             $stdout = $proc.StandardOutput.ReadToEndAsync()
             $stderr = $proc.StandardError.ReadToEndAsync()
-            $exited = $proc.WaitForExit($TimeoutSeconds * 1000)
-            if (-not $exited -and -not $proc.HasExited) { $proc.Kill() }
-            if (-not $proc.WaitForExit(2000)) { throw "timeout after ${TimeoutSeconds}s: $Exe" }
+            if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+              if (-not $proc.HasExited) { $proc.Kill() }
+              [void]$proc.WaitForExit(2000)
+              throw "timeout after ${TimeoutSeconds}s: $Exe"
+            }
             [pscustomobject]@{
               Code = $proc.ExitCode
               Out  = $stdout.GetAwaiter().GetResult()
@@ -131,16 +133,16 @@ jobs:
 
           function Assert-Run {
             param($R, [string]$Name, [int]$Code, $Out, $Err)
-            if ($R.Code -ne $Code) { throw "$Name: exit $($R.Code), want $Code; stderr: $($R.Err)" }
+            if ($R.Code -ne $Code) { throw "${Name}: exit $($R.Code), want $Code; stderr: $($R.Err)" }
             $norm = ($R.Out -replace "`r`n", "`n")
-            if ($Out -ne $null -and $norm -ne $Out) {
-              throw "$Name: stdout mismatch:`n--- got ---`n$($R.Out)`n--- want ---`n$Out"
+            if (-not [string]::Equals($norm, $Out, [StringComparison]::Ordinal)) {
+              throw "${Name}: stdout mismatch:`n--- got ---`n$($R.Out)`n--- want ---`n$Out"
             }
             if ($Err -ne $null) {
-              if ([string]::IsNullOrEmpty($R.Err)) { throw "$Name: stderr is empty, want match '$Err'" }
-              if ($R.Err -notmatch $Err) { throw "$Name: stderr '$($R.Err)' does not match '$Err'" }
+              if ([string]::IsNullOrEmpty($R.Err)) { throw "${Name}: stderr is empty, want match '$Err'" }
+              if ($R.Err -notmatch $Err) { throw "${Name}: stderr '$($R.Err)' does not match '$Err'" }
             } elseif (-not [string]::IsNullOrEmpty($R.Err)) {
-              throw "$Name: non-empty stderr: $($R.Err)"
+              throw "${Name}: non-empty stderr: $($R.Err)"
             }
             Write-Host "PASS $Name (exit $Code)"
           }
@@ -165,7 +167,10 @@ jobs:
           New-Item -ItemType Directory -Force $brokenDir | Out-Null
           Copy-Item "artifacts\dynamic\pxprobe.exe" $brokenDir
           $broken = Invoke-Limited (Join-Path $brokenDir "pxprobe.exe") $brokenDir @()
-          if ($broken.Code -eq 0) { throw "dynamic binary without px.dll exited 0, want failure" }
+          # The Windows loader reports STATUS_DLL_NOT_FOUND as a signed exit code.
+          if ($broken.Code -ne [int]0xC0000135) {
+            throw "dynamic binary without px.dll exited $($broken.Code), want STATUS_DLL_NOT_FOUND"
+          }
           Write-Host "PASS dynamic without px.dll fails (exit $($broken.Code))"
 
           $emptyDb = Join-Path (Get-Location) "testdata\empty.db"
@@ -177,7 +182,7 @@ jobs:
             Assert-Run (Invoke-Limited $exe $dir @()) "[$label] version" 0 "pxlib 0.6.10`n" $null
             Assert-Run (Invoke-Limited $exe $dir @($emptyDb)) "[$label] empty" 0 "fields=1 records=0`n" $null
             Assert-Run (Invoke-Limited $exe $dir @($peopleDb)) "[$label] people" 0 $wantPeople $null
-            Assert-Run (Invoke-Limited $exe $dir @((Join-Path $dir "absent-table.db"))) "[$label] missing" 1 $null "no such file|not exist|cannot open|No such file"
-            Assert-Run (Invoke-Limited $exe $dir @($emptyDb, "extra")) "[$label] usage" 2 $null "usage: pxprobe"
+            Assert-Run (Invoke-Limited $exe $dir @((Join-Path $dir "absent-table.db"))) "[$label] missing" 1 "" "absent-table[.]db.*(no such file|not exist)"
+            Assert-Run (Invoke-Limited $exe $dir @($emptyDb, "extra")) "[$label] usage" 2 "" '^usage: pxprobe \[table\.db\]\r?\n$'
           }
           Write-Host "windows-run: all checks passed"
