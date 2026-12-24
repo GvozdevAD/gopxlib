@@ -1,0 +1,294 @@
+package gopxlib
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"time"
+)
+
+// writableKind reports whether the field type is in the verified write set
+// of this release. BLOB, Memo, formatted memo, OLE, Graphic and unknown
+// types stay read-only.
+func writableKind(k Kind) bool {
+	switch k {
+	case KindAlpha, KindShort, KindLong, KindAutoInc, KindLogical,
+		KindNumber, KindCurrency, KindBCD, KindBytes,
+		KindDate, KindTime, KindTimestamp:
+		return true
+	}
+	return false
+}
+
+// writeNotImplemented marks the S10 boundary: the input is fully validated,
+// but no pxlib write call (PX_insert_record and friends) is made yet, so
+// the table file is guaranteed unchanged. The next stage replaces this
+// error with the real write.
+func writeNotImplemented(op string) error {
+	return fmt.Errorf("%s: writing is not implemented in this release: %w", op, ErrUnsupported)
+}
+
+// Insert validates a full record for writing: one value per field in
+// on-disk order, where a nil value means NULL. The expected Go type per
+// field kind is: string for Alpha, int16 for Short, int32 for Long and
+// AutoInc, bool for Logical, a finite float64 for Number and Currency,
+// a time.Time at midnight UTC for Date, a time.Duration of whole
+// milliseconds in [0, 86_399_999] for Time, a time.Time in UTC with
+// millisecond precision for Timestamp, a decimal string with exactly
+// Field.Scale fractional digits (at most 32 digits total) for BCD, and a
+// []byte of exactly Field.Size for Bytes.
+//
+// Insert returns (the record number, an error). In this release the record
+// number is always -1. A record that does not fit is rejected with
+// ErrInvalidValue (or ErrUndecodable for an unmapped text rune) before any
+// file is modified; a fully valid record is reported with ErrUnsupported
+// because the write itself is not implemented yet. The table file is left
+// unchanged in every case.
+func (t *Table) Insert(values ...any) (int, error) {
+	if t == nil || t.t == nil {
+		return -1, ErrClosed
+	}
+	if !t.write {
+		return -1, fmt.Errorf("insert: %w", ErrReadOnly)
+	}
+	fields, err := t.Fields()
+	if err != nil {
+		return -1, err
+	}
+	// No default fill: the caller supplies one value per field. Omitting
+	// a field would guess a default the caller cannot see.
+	if len(values) != len(fields) {
+		return -1, fmt.Errorf("insert: got %d values, want %d (one per field in on-disk order): %w",
+			len(values), len(fields), ErrInvalidValue)
+	}
+	for i, v := range values {
+		if v == nil {
+			continue // NULL
+		}
+		if err := t.checkWriteValue(fields[i], v); err != nil {
+			return -1, fmt.Errorf("insert: field %q: %w", t.names[i], err)
+		}
+	}
+	return -1, writeNotImplemented("insert")
+}
+
+// Update validates the changes for record index: a map of field name to
+// value, where a nil value sets the field to NULL. Fields without a key
+// keep their stored value. Unknown names and values that do not fit are
+// rejected with ErrInvalidValue (or ErrUndecodable for an unmapped text
+// rune) before any file is modified; an empty change set is an error.
+//
+// In this release the write itself is not implemented yet: a fully valid
+// change set is reported with ErrUnsupported and the table file is left
+// unchanged.
+func (t *Table) Update(index int, changes map[string]any) error {
+	if t == nil || t.t == nil {
+		return ErrClosed
+	}
+	if !t.write {
+		return fmt.Errorf("update record %d: %w", index, ErrReadOnly)
+	}
+	count, err := t.Count()
+	if err != nil {
+		return err
+	}
+	if index < 0 || index >= count {
+		return fmt.Errorf("update record %d of %d: %w", index, count, ErrOutOfRange)
+	}
+	if len(changes) == 0 {
+		return fmt.Errorf("update record %d: no changes given: %w", index, ErrInvalidValue)
+	}
+	fields, err := t.Fields()
+	if err != nil {
+		return err
+	}
+	pos := make(map[string]int, len(fields))
+	for i, name := range t.names {
+		if _, ok := pos[name]; !ok {
+			pos[name] = i
+		}
+	}
+	for name, value := range changes {
+		i, ok := pos[name]
+		if !ok {
+			return fmt.Errorf("update record %d: unknown field %q: %w", index, name, ErrInvalidValue)
+		}
+		if value == nil {
+			continue // NULL
+		}
+		if err := t.checkWriteValue(fields[i], value); err != nil {
+			return fmt.Errorf("update record %d: field %q: %w", index, name, err)
+		}
+	}
+	return writeNotImplemented(fmt.Sprintf("update record %d", index))
+}
+
+// Delete validates the record index. In this release the delete itself is
+// not implemented yet: a valid index is reported with ErrUnsupported and
+// the table file is left unchanged.
+func (t *Table) Delete(index int) error {
+	if t == nil || t.t == nil {
+		return ErrClosed
+	}
+	if !t.write {
+		return fmt.Errorf("delete record %d: %w", index, ErrReadOnly)
+	}
+	count, err := t.Count()
+	if err != nil {
+		return err
+	}
+	if index < 0 || index >= count {
+		return fmt.Errorf("delete record %d of %d: %w", index, count, ErrOutOfRange)
+	}
+	return writeNotImplemented(fmt.Sprintf("delete record %d", index))
+}
+
+// checkWriteValue validates one non-nil value against its field. The
+// returned error carries no field name; the caller adds it.
+func (t *Table) checkWriteValue(f Field, value any) error {
+	switch f.Kind {
+	case KindAlpha:
+		s, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("got %T, want string: %w", value, ErrInvalidValue)
+		}
+		b, err := t.data.encode(s)
+		if err != nil {
+			return err
+		}
+		if len(b) > f.Size {
+			return fmt.Errorf("encoded string is %d bytes, field holds %d: %w", len(b), f.Size, ErrInvalidValue)
+		}
+		return nil
+	case KindShort:
+		if _, ok := value.(int16); !ok {
+			return fmt.Errorf("got %T, want int16: %w", value, ErrInvalidValue)
+		}
+		return nil
+	case KindLong, KindAutoInc:
+		if _, ok := value.(int32); !ok {
+			return fmt.Errorf("got %T, want int32: %w", value, ErrInvalidValue)
+		}
+		return nil
+	case KindLogical:
+		if _, ok := value.(bool); !ok {
+			return fmt.Errorf("got %T, want bool: %w", value, ErrInvalidValue)
+		}
+		return nil
+	case KindNumber, KindCurrency:
+		x, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("got %T, want float64: %w", value, ErrInvalidValue)
+		}
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return fmt.Errorf("value must be a finite number: %w", ErrInvalidValue)
+		}
+		return nil
+	case KindDate:
+		d, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("got %T, want time.Time: %w", value, ErrInvalidValue)
+		}
+		if !d.Equal(time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)) {
+			return fmt.Errorf("date must be midnight UTC: %w", ErrInvalidValue)
+		}
+		if d.Before(writeMinDay) || d.After(writeMaxDay) {
+			return fmt.Errorf("date is outside 0001-01-01..9999-12-31: %w", ErrInvalidValue)
+		}
+		return nil
+	case KindTime:
+		d, ok := value.(time.Duration)
+		if !ok {
+			return fmt.Errorf("got %T, want time.Duration: %w", value, ErrInvalidValue)
+		}
+		if d < 0 || d%time.Millisecond != 0 || d > maxTimeMillis {
+			return fmt.Errorf("time must be whole milliseconds in [0, 86_399_999]: %w", ErrInvalidValue)
+		}
+		return nil
+	case KindTimestamp:
+		d, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("got %T, want time.Time: %w", value, ErrInvalidValue)
+		}
+		if d.Before(writeMinDay) || d.After(writeMaxStamp) {
+			return fmt.Errorf("timestamp is outside the supported range: %w", ErrInvalidValue)
+		}
+		if d.Nanosecond()%int(time.Millisecond) != 0 {
+			return fmt.Errorf("timestamp must be whole milliseconds: %w", ErrInvalidValue)
+		}
+		return nil
+	case KindBCD:
+		s, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("got %T, want string: %w", value, ErrInvalidValue)
+		}
+		if err := checkBCDString(s, f.Scale); err != nil {
+			return err
+		}
+		return nil
+	case KindBytes:
+		b, ok := value.([]byte)
+		if !ok {
+			return fmt.Errorf("got %T, want []byte: %w", value, ErrInvalidValue)
+		}
+		if len(b) != f.Size {
+			return fmt.Errorf("got %d bytes, field holds %d: %w", len(b), f.Size, ErrInvalidValue)
+		}
+		return nil
+	default:
+		// Unreachable: Open with WithWrite rejects other field kinds.
+		return fmt.Errorf("type %s cannot be written: %w", f.Kind, ErrUnsupported)
+	}
+}
+
+// The supported write range mirrors the read range of this release:
+// proleptic Gregorian years 0001-01-01 through 9999-12-31, whole
+// milliseconds, UTC.
+var (
+	writeMinDay   = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+	writeMaxDay   = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+	writeMaxStamp = time.Date(9999, 12, 31, 23, 59, 59, 999_000_000, time.UTC)
+	maxTimeMillis = 86_399_999 * time.Millisecond
+)
+
+// checkBCDString validates a decimal string for a BCD field: an optional
+// leading '-', decimal digits, and exactly scale digits after one decimal
+// point. At most 32 digits total: that is the Paradox BCD capacity.
+func checkBCDString(s string, scale int) error {
+	if scale < 0 || scale > 32 {
+		return fmt.Errorf("field scale %d is outside 0..32: %w", scale, ErrInvalidValue)
+	}
+	body := s
+	if strings.HasPrefix(body, "-") {
+		body = body[1:]
+	}
+	if body == "" {
+		return fmt.Errorf("empty BCD value: %w", ErrInvalidValue)
+	}
+	intPart, fracPart := body, ""
+	if dot := strings.IndexByte(body, '.'); dot >= 0 {
+		intPart, fracPart = body[:dot], body[dot+1:]
+		if strings.IndexByte(fracPart, '.') >= 0 {
+			return fmt.Errorf("more than one decimal point: %w", ErrInvalidValue)
+		}
+	}
+	if intPart == "" || !allDigits(intPart) || !allDigits(fracPart) {
+		return fmt.Errorf("value is not a plain decimal number: %w", ErrInvalidValue)
+	}
+	if len(fracPart) != scale {
+		return fmt.Errorf("has %d fractional digits, field scale is %d: %w", len(fracPart), scale, ErrInvalidValue)
+	}
+	if total := len(intPart) + len(fracPart); total > 32 {
+		return fmt.Errorf("has %d digits, BCD holds 32: %w", total, ErrInvalidValue)
+	}
+	return nil
+}
+
+func allDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}

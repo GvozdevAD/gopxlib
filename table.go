@@ -24,6 +24,8 @@ type openConfig struct {
 	// blobFile is the explicit MB file for external BLOB values.
 	// Empty means: try the same-stem ".mb" then ".MB" candidate.
 	blobFile string
+	// write opens the table for writing instead of read-only.
+	write bool
 }
 
 // WithEncoding selects the code page for Alpha and Memo values.
@@ -58,6 +60,29 @@ func WithBlobFile(path string) Option {
 	return func(c *openConfig) { c.blobFile = path }
 }
 
+// WithWrite opens the table for writing instead of read-only. The file
+// must exist and be writable: a missing file fails with fs.ErrNotExist,
+// a file the OS denies with fs.ErrPermission.
+//
+// Only plain data tables with the verified field set (Alpha, Short, Long,
+// AutoInc, Logical, Number, Currency, BCD, Bytes, Date, Time, Timestamp)
+// can be opened with this option. Index files and tables containing BLOB,
+// Memo, OLE, Graphic or unknown fields fail with ErrUnsupported before
+// any file is touched. Reading works as usual.
+//
+// This release validates write input fully (see Insert, Update, Delete)
+// but the write itself is not implemented yet: a validated record is
+// reported with ErrUnsupported and the file stays unchanged.
+func WithWrite() Option {
+	return func(c *openConfig) { c.write = true }
+}
+
+// Paradox file type codes from pxlib's paradox.h.
+const (
+	fileTypeIndexDB    = 0 // .DB data table
+	fileTypeNonIndexDB = 2 // .DB data table without index
+)
+
 // Table is an open Paradox table. A Table is safe to share between
 // goroutines. Copying a Table value shares the same underlying resources;
 // closing it through any copy or reference ends access for all of them.
@@ -72,9 +97,12 @@ type Table struct {
 	// blob reads external BLOB/Memo values. Shared behind a pointer so a
 	// copied Table shares the same MB file.
 	blob *blobStore
+	// write is set when Open was called with WithWrite.
+	write bool
 }
 
-// Open opens the Paradox table at path for reading. The file must exist and
+// Open opens the Paradox table at path. By default the file is opened
+// read-only; WithWrite opens it for writing. The file must exist and
 // contain a valid table header. The path must not contain a NUL byte.
 // The file must remain unchanged while open. Its size is captured at Open.
 //
@@ -87,11 +115,14 @@ type Table struct {
 // Open returns an error that satisfies errors.Is for:
 //   - fs.ErrInvalid when the path is empty, contains a NUL byte, or an option is nil;
 //   - fs.ErrNotExist when the file is missing;
+//   - fs.ErrPermission when WithWrite names a file the OS denies for writing;
 //   - ErrOpen for a short or inconsistent header, a file rejected by pxlib,
 //     or duplicate decoded field names;
 //   - ErrUnknownEncoding when an option names an unsupported encoding;
 //   - ErrUndecodable when a field name contains a byte the selected code
-//     page does not map.
+//     page does not map;
+//   - ErrUnsupported when WithWrite is used on an index file or a table
+//     with a field type outside the verified write set.
 func Open(path string, opts ...Option) (*Table, error) {
 	cfg := &openConfig{}
 	for i, opt := range opts {
@@ -123,7 +154,13 @@ func Open(path string, opts ...Option) (*Table, error) {
 		}
 	}
 
-	nt, err := native.OpenTable(path)
+	var nt *native.Table
+	var err error
+	if cfg.write {
+		nt, err = native.OpenTableForWrite(path)
+	} else {
+		nt, err = native.OpenTable(path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +197,23 @@ func Open(path string, opts ...Option) (*Table, error) {
 		names[i] = name
 	}
 
+	if cfg.write {
+		// Writing is limited to plain data tables with a verified field set.
+		// Reject everything else before any file is modified.
+		ft, err := nt.FileType()
+		if err != nil {
+			return fail(err)
+		}
+		if ft != fileTypeIndexDB && ft != fileTypeNonIndexDB {
+			return fail(fmt.Errorf("file type %d is an index: %w", ft, ErrUnsupported))
+		}
+		for i, f := range fields {
+			if !writableKind(f.Kind) {
+				return fail(fmt.Errorf("field %q has type %s: %w", names[i], f.Kind, ErrUnsupported))
+			}
+		}
+	}
+
 	var blobs *blobStore
 	for _, field := range fields {
 		if field.Kind == KindMemoBLOB || field.Kind == KindBLOB {
@@ -170,7 +224,7 @@ func Open(path string, opts ...Option) (*Table, error) {
 			break
 		}
 	}
-	return &Table{t: nt, names: names, data: data, blob: blobs}, nil
+	return &Table{t: nt, names: names, data: data, blob: blobs, write: cfg.write}, nil
 }
 
 // Count returns the number of records in the table.

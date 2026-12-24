@@ -17,8 +17,19 @@ var (
 	ErrOutOfRange = native.ErrOutOfRange
 
 	// ErrUnsupported is returned when the table contains a field type this
-	// release cannot decode yet.
+	// release cannot decode yet, or when an operation (for example writing
+	// with WithWrite in this release) is not implemented yet.
 	ErrUnsupported = native.ErrUnsupported
+
+	// ErrReadOnly is returned by Insert, Update, and Delete when the table
+	// was not opened with WithWrite.
+	ErrReadOnly = errors.New("table was opened read-only")
+
+	// ErrInvalidValue is returned when a value does not fit its target
+	// field: wrong Go type, an out-of-range number or time, a string
+	// longer than the field after encoding, an unknown field name in
+	// Update, or a change set without changes.
+	ErrInvalidValue = errors.New("value does not fit the field")
 
 	// ErrUnknownEncoding is returned by Open when an encoding option names
 	// an encoding this release does not support.
