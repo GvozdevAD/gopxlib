@@ -320,7 +320,9 @@ int gpx_field_double(const gpx_table *t, const char *buf, int fieldno, int *isnu
         return -1;
     if (field_span(t, fieldno, &off, &len, &ftype) < 0)
         return -1;
-    if (ftype != pxfNumber || len != 8 || off + 8 > PX_get_recordsize(t->doc))
+    // Number and Currency are both 8-byte IEEE-754 doubles read by
+    // PX_get_data_double; only the Paradox type code differs.
+    if ((ftype != pxfNumber && ftype != pxfCurrency) || len != 8 || off + 8 > PX_get_recordsize(t->doc))
         return -1;
     double v = 0;
     int r = PX_get_data_double(t->doc, (char *)buf + off, len, &v);
@@ -333,6 +335,36 @@ int gpx_field_double(const gpx_table *t, const char *buf, int fieldno, int *isnu
         return -1;
     *isnull = 0;
     *value = v;
+    return 0;
+}
+
+int gpx_field_bcd(const gpx_table *t, const char *buf, int fieldno, void *out17) {
+    int off, len, ftype;
+    if (!t || !t->doc || !buf || !out17)
+        return -1;
+    if (field_span(t, fieldno, &off, &len, &ftype) < 0)
+        return -1;
+    // BCD is a fixed 17-byte field. Copy the raw bytes; the Go side decodes
+    // the sign, scale, and 32 packed decimal digits without any locale.
+    if (ftype != pxfBCD || len != 17 || off + 17 > PX_get_recordsize(t->doc))
+        return -1;
+    memcpy(out17, buf + off, 17);
+    return 0;
+}
+
+int gpx_field_bytes(const gpx_table *t, const char *buf, int fieldno, void *out, int cap, int *len) {
+    int off, flen, ftype;
+    if (!t || !t->doc || !buf || !out || cap <= 0)
+        return -1;
+    if (field_span(t, fieldno, &off, &flen, &ftype) < 0)
+        return -1;
+    // Bytes is fixed-width binary. Return the whole field, even when it is
+    // all zeros; Paradox does not reliably distinguish a binary NULL here.
+    if (ftype != pxfBytes || flen <= 0 || flen > cap || off + flen > PX_get_recordsize(t->doc))
+        return -1;
+    memcpy(out, buf + off, (size_t)flen);
+    if (len)
+        *len = flen;
     return 0;
 }
 

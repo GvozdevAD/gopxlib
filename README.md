@@ -11,6 +11,9 @@ Read Paradox `.db` files from Go. gopxlib uses [pxlib](https://pxlib.sourceforge
 | AutoInc | `int32` |
 | Logical | `bool` |
 | Number | `float64` |
+| Currency | `float64` |
+| BCD | `string` with exactly `Field.Scale` fractional digits |
+| Bytes | `[]byte` of length `Field.Size` |
 
 `Fields()` also reports other field types. Reading a record that contains an
 unsupported type returns `ErrUnsupported`.
@@ -115,6 +118,16 @@ whether the field exists.
 Numeric zero and logical `false` are values. For example, a Logical field
 containing `false` returns `(false, true)`, while a NULL field returns
 `(nil, true)`. An AutoInc field returns the value stored in the record.
+
+Currency preserves the stored double. Some decimal amounts cannot be
+represented exactly as `float64`. BCD preserves decimal digits and trailing
+zeros. For example, zero at scale 4 is `"0.0000"`, and 42 at scale 0 is
+`"42"`.
+
+For Bytes, each call to `Get` returns an independent copy of the entire
+fixed-width field, including leading and trailing zeros. An all-zero field
+returns a slice of zeros. The reader cannot distinguish that byte pattern
+from a binary NULL stored in the same form.
 
 ## Inspect the schema
 

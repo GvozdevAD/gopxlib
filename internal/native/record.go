@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"unsafe"
 )
 
 // Value is one decoded field of a record, fully copied into Go memory.
@@ -23,6 +24,9 @@ type Value struct {
 	Number  float64
 	Logical bool
 	Alpha   string
+	Scale   int    // field scale (px_fdc), meaningful for BCD
+	BCD     []byte // raw 17 BCD bytes, when Kind == KindBCD and !IsNull
+	Bytes   []byte // raw bytes, when Kind == KindBytes
 }
 
 // ReadRecord decodes record index into Go-owned values in on-disk field
@@ -103,11 +107,11 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 			} else {
 				out = append(out, Value{Name: name, Kind: kind, Short: int16(v)})
 			}
-		case KindNumber:
+		case KindNumber, KindCurrency:
 			var isnull C.int
 			var v C.double
 			if C.gpx_field_double(t.c, buf, i, &isnull, &v) != 0 {
-				return nil, fmt.Errorf("read record: decode field %q as Number", name)
+				return nil, fmt.Errorf("read record: decode field %q as %s", name, kind)
 			}
 			if isnull != 0 {
 				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
@@ -138,6 +142,34 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 				out = append(out, Value{Name: name, Kind: kind, Alpha: C.GoString(s)})
 				C.gpx_alpha_free(t.c, s)
 			}
+		case KindBCD:
+			var raw [17]byte
+			if C.gpx_field_bcd(t.c, buf, i, unsafe.Pointer(&raw[0])) != 0 {
+				return nil, fmt.Errorf("read record: decode field %q as BCD", name)
+			}
+			if raw[0] == 0 {
+				// PX_get_data_bcd (pxlib 0.6.10, line 3594) treats a field as
+				// NULL when its FIRST byte is zero, regardless of the remaining
+				// 16 bytes; the scale and digits are not read in that case.
+				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
+			} else {
+				// Copy the raw 17 bytes into Go memory; the Row decodes the
+				// sign, scale, and 32 packed decimal digits without a locale.
+				bcd := make([]byte, 17)
+				copy(bcd, raw[:])
+				out = append(out, Value{Name: name, Kind: kind, Scale: int(f.scale), BCD: bcd})
+			}
+		case KindBytes:
+			size := int(f.size)
+			raw := make([]byte, size)
+			if size > 0 {
+				if C.gpx_field_bytes(t.c, buf, i, unsafe.Pointer(&raw[0]), C.int(size), nil) != 0 {
+					return nil, fmt.Errorf("read record: decode field %q as Bytes", name)
+				}
+			}
+			// A full copy of the fixed-width field, including an all-zero or
+			// zero-length value; it is never reported as NULL.
+			out = append(out, Value{Name: name, Kind: kind, Bytes: raw})
 		default:
 			out = append(out, Value{Name: name, Kind: kind})
 		}

@@ -18,7 +18,7 @@ const (
 	KindShort = native.KindShort
 	// KindLong is a 32-bit integer field.
 	KindLong = native.KindLong
-	// KindCurrency is a four-decimal-place amount field.
+	// KindCurrency is a monetary value stored as a double.
 	KindCurrency = native.KindCurrency
 	// KindNumber is a double-precision number field.
 	KindNumber = native.KindNumber
@@ -40,9 +40,9 @@ const (
 	KindTimestamp = native.KindTimestamp
 	// KindAutoInc is an auto-increment field.
 	KindAutoInc = native.KindAutoInc
-	// KindBCD is a binary-coded decimal field.
+	// KindBCD is a binary-coded decimal field read as a string with the declared scale.
 	KindBCD = native.KindBCD
-	// KindBytes is a fixed-length binary field.
+	// KindBytes is a fixed-length binary field read as a byte slice.
 	KindBytes = native.KindBytes
 )
 
