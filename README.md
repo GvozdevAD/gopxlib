@@ -34,7 +34,8 @@ make check
 go run ./cmd/pxprobe testdata/people.db
 ```
 
-The probe prints `fields=2 records=3`.
+The probe prints the field and record counts, then each record as a
+vertical list of field names and values.
 
 On the first run, `make check` downloads pxlib, verifies its checksum, and
 prepares the C headers and libraries. It runs a smoke test, `go vet`, and the

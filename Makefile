@@ -120,7 +120,7 @@ modern:
 smoke: check-host verify
 ifeq ($(MAIN),./cmd/pxprobe)
 	@test "$$("$(BIN)")" = 'pxlib 0.6.10'
-	@test "$$("$(BIN)" testdata/people.db)" = 'fields=2 records=3'
+	@test "$$("$(BIN)" testdata/people.db)" = "$$(printf '%s\n' 'fields=2 records=3' 'record 0' 'ID    13' 'NAME  Ada' 'record 1' 'ID    87' 'NAME  Boris' 'record 2' 'ID    50' 'NAME  Clara')"
 	@echo "pxprobe: version and header OK ($(MODE))"
 endif
 
