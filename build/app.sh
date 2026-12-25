@@ -6,9 +6,10 @@
 #   - never modifies the consumer module or creates files inside DIR;
 #   - never edits the consumer go.mod/go.sum;
 #   - no downloads, no cleanup, no automatic dependency fetching;
-#   - failures exit non-zero with a clear reason before any C compilation.
+#   - preflight rejects bad arguments and unavailable inputs before the C build.
 set -eu
 export LC_ALL=C
+export GOTOOLCHAIN=local GOPROXY=off GONOPROXY=none GOVCS='*:off' GOWORK=off
 
 repo=
 dir=
@@ -63,159 +64,146 @@ done
 [ -n "$cc" ] || fail "missing C compiler: set CC=/path/to/compiler"
 command -v "$cc" >/dev/null 2>&1 || fail "missing C compiler: $cc"
 
-# --- Selected gopxlib module --------------------------------------------------
-# Resolve the module the consumer actually selected (require/replace), so the
-# build never substitutes the user's choice.
-mod_json=$(cd "$dir" && go list -mod=readonly -m -json github.com/GvozdevAD/gopxlib 2>&1) \
-  || fail "DIR does not use module github.com/GvozdevAD/gopxlib: $dir"
-
-json_first() {
-  printf '%s\n' "$mod_json" \
-    | sed -n 's/^[[:space:]]*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-    | sed -n 1p
-}
-has_replace=$(printf '%s\n' "$mod_json" | sed -n 's/.*"Replace"[[:space:]]*:.*/yes/p' | sed -n 1p)
-mod_dir=$(json_first Dir)
-mod_ver=$(json_first Version)
-
-local_recipe="$repo/build/pxlib/CMakeLists.txt"
-recipe_ver=$(sed -n 's/^project(gopxlib_dependency VERSION \([0-9][0-9.]*\) .*/\1/p' "$local_recipe" | sed -n 1p)
-[ -n "$recipe_ver" ] || fail "cannot find the pxlib version in $local_recipe"
-
-if [ "$has_replace" = yes ]; then
-  [ -n "$mod_dir" ] && [ -d "$mod_dir" ] \
-    || fail "the gopxlib replace points to a missing directory: $mod_dir"
-  [ -f "$mod_dir/go.mod" ] \
-    || fail "the gopxlib replace is not a module: $mod_dir"
-  head -1 "$mod_dir/go.mod" | grep -q '^module github.com/GvozdevAD/gopxlib$' \
-    || fail "the gopxlib replace points to a different module: $mod_dir"
-  if [ -f "$mod_dir/build/pxlib/CMakeLists.txt" ]; then
-    sel_ver=$(sed -n 's/^project(gopxlib_dependency VERSION \([0-9][0-9.]*\) .*/\1/p' "$mod_dir/build/pxlib/CMakeLists.txt" | sed -n 1p)
-    if [ -n "$sel_ver" ] && [ "$sel_ver" != "$recipe_ver" ]; then
-      fail "pxlib version mismatch: selected gopxlib pins pxlib $sel_ver, local recipe builds pxlib $recipe_ver"
-    fi
-  else
-    warn "the selected local gopxlib copy has no pxlib recipe; compatibility with pxlib $recipe_ver is not confirmed"
-  fi
-else
-  warn "gopxlib $mod_ver is resolved from the module cache (published version); compatibility with the local pxlib $recipe_ver build is not confirmed; a local replace to a gopxlib checkout is the verified combination"
-fi
-
-# --- Package in DIR -----------------------------------------------------------
-pkg=$(cd "$dir" && go list -mod=readonly -f '{{.Name}}' . 2>/dev/null) \
-  || fail "cannot resolve the module in DIR: $dir"
-[ -n "$pkg" ] || fail "cannot resolve the module in DIR: $dir"
-[ "$pkg" = main ] || fail "DIR must contain a main package (got package $pkg)"
-
-# --- pxlib source archive -----------------------------------------------------
-archive="$repo/.build/pxlib_0.6.10.orig.tar.xz"
-[ -f "$archive" ] || fail "missing pxlib 0.6.10 source archive: $archive (no automatic download is performed; obtain the archive and verify its SHA-256)"
-want_sha=$(sed -n 's/^set(expected "\([0-9a-fA-F]*\)").*/\1/p' "$local_recipe" | sed -n 1p)
-[ -n "$want_sha" ] || fail "cannot find the expected pxlib SHA-256 in $local_recipe"
-if command -v shasum >/dev/null 2>&1; then
-  got_sha=$(shasum -a 256 "$archive" | sed -n 's/^\([0-9a-fA-F]*\).*/\1/p')
-elif command -v sha256sum >/dev/null 2>&1; then
-  got_sha=$(sha256sum "$archive" | sed -n 's/^\([0-9a-fA-F]*\).*/\1/p')
-else
-  fail "missing SHA-256 tool: shasum or sha256sum"
-fi
-[ "$got_sha" = "$want_sha" ] || fail "pxlib archive SHA-256 mismatch: want $want_sha, got $got_sha"
-
-# --- Target -------------------------------------------------------------------
+# Preflight uses the same target, cgo setting and build tags as go build.
+export CGO_ENABLED=1 GOOS="$target_os" GOARCH="$target_arch" CC="$cc"
+. "$repo/build/app-go.sh"
 target="$target_os-$target_arch"
 ext=
 case "$target_os" in
-  darwin) libpx=libpx.dylib ;;
-  linux) libpx=libpx.so ;;
-  windows) libpx=px.dll; ext=.exe ;;
+  darwin) libpx=libpx.dylib; inspector=otool ;;
+  linux) libpx=libpx.so; inspector=readelf ;;
+  windows) libpx=px.dll; ext=.exe; inspector=$objdump ;;
   *) fail "unsupported TARGET_OS=$target_os (supported: darwin, linux, windows)" ;;
 esac
+command -v "$inspector" >/dev/null 2>&1 || fail "missing link inspection tool: $inspector"
 
-if [ "$mode" = "" ] || [ "$mode" = both ]; then
-  set -- static dynamic
+# Go returns the effective directory after replace. Do not parse JSON with sed.
+mod_dir=$(cd "$dir" && go list -mod=readonly -m -f '{{.Dir}}' github.com/GvozdevAD/gopxlib) \
+  || fail "cannot resolve github.com/GvozdevAD/gopxlib in $dir (offline)"
+[ -n "$mod_dir" ] && [ -f "$mod_dir/go.mod" ] \
+  || fail "the selected gopxlib module is not available locally: $mod_dir"
+mod_path=$(cd "$mod_dir" && go list -mod=readonly -m -f '{{.Path}}') \
+  || fail "cannot read the selected module in $mod_dir"
+[ "$mod_path" = github.com/GvozdevAD/gopxlib ] \
+  || fail "the selected gopxlib has a different module path: $mod_path"
+
+recipe_version() {
+  sed -n 's/^project(gopxlib_dependency VERSION \([0-9][0-9.]*\) .*/\1/p' "$1" | sed -n 1p
+}
+local_recipe="$repo/build/pxlib/CMakeLists.txt"
+recipe_ver=$(recipe_version "$local_recipe")
+[ -n "$recipe_ver" ] || fail "cannot find the pxlib version in $local_recipe"
+selected="$mod_dir/build/pxlib/CMakeLists.txt"
+if [ -f "$selected" ]; then
+  sel_ver=$(recipe_version "$selected")
+  [ -n "$sel_ver" ] || fail "cannot read the pxlib version in $selected"
+  [ "$sel_ver" = "$recipe_ver" ] || fail "pxlib version mismatch: selected gopxlib pins pxlib $sel_ver, local recipe builds pxlib $recipe_ver"
 else
-  set -- "$mode"
+  warn "the selected gopxlib has no pxlib recipe; compatibility with pxlib $recipe_ver is unconfirmed"
 fi
 
+case "$mode" in
+  ""|both) set -- static dynamic ;;
+  *) set -- "$mode" ;;
+esac
 for m; do
+  tags=$(app_tags "$m")
+  pkg=$(cd "$dir" && go list -mod=readonly -tags "$tags" -f '{{.Name}}' .) \
+    || fail "cannot resolve package in DIR ($dir) for $target/$m"
+  [ "$pkg" = main ] || fail "DIR must contain a main package for $target/$m (got package $pkg)"
+done
+
+# Use a pre-existing, verified archive. The app target has no fetch step.
+archive="$repo/.build/pxlib_0.6.10.orig.tar.xz"
+[ -f "$archive" ] || fail "missing pxlib 0.6.10 source archive: $archive (no automatic download; obtain it separately and verify SHA-256)"
+want_sha=$(sed -n 's/^set(expected "\([0-9a-fA-F]*\)").*/\1/p' "$local_recipe" | sed -n 1p)
+[ -n "$want_sha" ] || fail "cannot find the expected pxlib SHA-256 in $local_recipe"
+if command -v shasum >/dev/null 2>&1; then
+  sha256() { shasum -a 256; }
+elif command -v sha256sum >/dev/null 2>&1; then
+  sha256() { sha256sum; }
+else
+  fail "missing SHA-256 tool: shasum or sha256sum"
+fi
+digest() {
+  result=$(sha256) || return 1
+  printf '%s\n' "${result%% *}"
+}
+got_sha=$(digest < "$archive")
+[ "$got_sha" = "$want_sha" ] || fail "pxlib archive SHA-256 mismatch: want $want_sha, got $got_sha"
+recipe_hash=$(digest < "$local_recipe")
+cc_abs=$(command -v "$cc")
+case "$cc_abs" in /*) ;; *) cc_abs="$PWD/$cc_abs" ;; esac
+cc_hash=$(digest < "$cc_abs")
+cc_version=$("$cc_abs" --version)
+cmake_version=$(cmake --version)
+
+# Never let make native and make app reconfigure one another's CMake trees.
+# Hash important inputs by content, not by freshness relative to CMakeCache.txt.
+cache_key() {
+  printf '%s\0' v1 "$recipe_ver" "$got_sha" "$recipe_hash" "$target" "$1" \
+    "$cc_abs" "$cc_hash" "$cc_version" "$cmake_version" "Unix Makefiles" Release \
+    "${CFLAGS-}" "${CPPFLAGS-}" "${LDFLAGS-}" "${SDKROOT-}" "${MACOSX_DEPLOYMENT_TARGET-}" \
+    "${CPATH-}" "${C_INCLUDE_PATH-}" "${LIBRARY_PATH-}" "${CMAKE_OSX_ARCHITECTURES-}" \
+    "${CMAKE_TOOLCHAIN_FILE-}" "$toolchain_hash" | digest
+}
+toolchain_hash=
+if [ -n "${CMAKE_TOOLCHAIN_FILE-}" ]; then
+  [ -f "$CMAKE_TOOLCHAIN_FILE" ] || fail "unavailable CMake toolchain: $CMAKE_TOOLCHAIN_FILE"
+  toolchain_hash=$(digest < "$CMAKE_TOOLCHAIN_FILE")
+fi
+
+# This marker is written only after a successful CMake build. A truncated
+# marker or an incomplete generation cannot be confused with a cache hit.
+fingerprint() (
+  cd "$1" || exit 1
+  for f in CMakeCache.txt include/config.h include/paradox.h include/paradox-gsf.h \
+           include/pxversion.h "lib/$lib_out" $import_lib; do
+    [ -s "$f" ] || exit 1
+    digest < "$f" || exit 1
+  done
+)
+
+for m; do
+  import_lib=
   if [ "$m" = static ]; then
     lib_out=libgopx_static.a
-    tags=px_static,px_make
     shared=OFF
   else
     lib_out=$libpx
-    tags=px_make
     shared=ON
+    if [ "$target_os" = windows ]; then import_lib=lib/libpx.dll.a; fi
   fi
-
-  bdir="$repo/.build/$target/$m"
-  out="$repo/dist/$target/app/$m"
-  bin="$out/app$ext"
-
-  # A build tree from a different C compiler is never reused silently:
-  # the cache is retained and the user is told instead.
-  cc_abs=$(command -v "$cc" 2>/dev/null || true)
-  [ -n "$cc_abs" ] || fail "missing C compiler: $cc"
-  if [ -f "$bdir/CMakeCache.txt" ]; then
-    cached_cc=$(sed -n 's/^CMAKE_C_COMPILER:[A-Za-z]*=//p' "$bdir/CMakeCache.txt" | sed -n 1p)
-    if [ -n "$cached_cc" ]; then
-      case "$cached_cc" in
-        /*) cached_cc_abs=$cached_cc ;;
-        *) cached_cc_abs=$(command -v "$cached_cc" 2>/dev/null || echo "$cached_cc") ;;
-      esac
-      if [ "$cc_abs" != "$cached_cc_abs" ]; then
-        fail "pxlib cache in $bdir was built with C compiler '$cached_cc'; current CC resolves to '$cc_abs'. Build into a fresh build directory; the existing cache is kept"
-      fi
-    fi
-  fi
-
-  cpp=-I"$bdir/include"
-  ld=-linkmode=external
-  if [ "$m" = dynamic ]; then
-    case "$target_os" in
-      linux) ld="$ld -extldflags=-Wl,-rpath,\$ORIGIN" ;;
-      darwin) ld="$ld -extldflags=-Wl,-rpath,@loader_path" ;;
-      windows) cpp="$cpp -DPXLIB_DLL" ;;
-    esac
-  fi
-  sysname=
-  if [ "$target_os" = windows ]; then
-    sysname=-DCMAKE_SYSTEM_NAME=Windows
-  fi
-
-  # Readiness: headers and the mode-specific library must exist, the cache
-  # must come from the current compiler, and the pxlib recipe must not be
-  # newer than the cache (a changed recipe reconfigures, like CMake itself).
-  # An incomplete or partial build tree is never treated as ready and is
-  # resumed, not deleted.
-  ready=no
-  if [ -f "$bdir/CMakeCache.txt" ] && [ -f "$bdir/include/paradox.h" ] \
-    && [ -f "$bdir/lib/$lib_out" ]; then
-    if [ -f "$repo/build/pxlib/CMakeLists.txt" ] \
-      && [ "$repo/build/pxlib/CMakeLists.txt" -nt "$bdir/CMakeCache.txt" ]; then
-      ready=no
-    else
-      ready=yes
-    fi
-  fi
-  if [ "$ready" = no ]; then
+  key=$(cache_key "$m")
+  cache="$repo/.build/app/$target/$m/$key"
+  bdir=
+  for candidate in "$cache"/build.*; do
+    [ -s "$candidate/ready" ] || continue
+    actual=$(fingerprint "$candidate") || continue
+    [ "$actual" = "$(cat "$candidate/ready")" ] || continue
+    bdir=$candidate
+    break
+  done
+  if [ -z "$bdir" ]; then
+    mkdir -p "$cache"
+    bdir=$(mktemp -d "$cache/build.XXXXXX")
+    sysname=
+    if [ "$target_os" = windows ]; then sysname=-DCMAKE_SYSTEM_NAME=Windows; fi
     cmake -S "$repo/build/pxlib" -B "$bdir" -G "Unix Makefiles" \
-      -DARCHIVE="$archive" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$cc" \
+      -DARCHIVE="$archive" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$cc_abs" \
       -DBUILD_SHARED_LIBS="$shared" $sysname
     cmake --build "$bdir" --target px
+    actual=$(fingerprint "$bdir") || fail "incomplete pxlib build in $bdir"
+    printf '%s\n' "$actual" > "$bdir/ready"
   fi
-  [ -f "$bdir/include/paradox.h" ] && [ -f "$bdir/lib/$lib_out" ] \
-    || fail "pxlib for $target/$m did not finish building in $bdir"
 
+  out="$repo/dist/$target/app/$m"
+  bin="$out/app$ext"
   mkdir -p "$out"
-  ( cd "$dir" && env CGO_ENABLED=1 GOOS="$target_os" GOARCH="$target_arch" CC="$cc" \
-      CGO_CPPFLAGS="$cpp" CGO_LDFLAGS="-L$bdir/lib" \
-      go build -mod=readonly -trimpath -tags "$tags" -ldflags "$ld" -o "$bin" . )
-
+  (cd "$dir" && build_go_app "$target_os" "$target_arch" "$m" "$cc_abs" "$bdir" "$bin")
   if [ "$m" = dynamic ]; then
     cp "$bdir/lib/$libpx" "$out/$libpx"
   fi
-
   OBJDUMP="$objdump" sh "$repo/build/check-link.sh" "$target_os" "$m" "$bin" "$libpx"
   printf 'app: %s OK (%s) -> %s\n' "$m" "$target" "$bin"
 done

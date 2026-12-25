@@ -3,8 +3,13 @@ GO ?= go
 CMAKE ?= cmake
 MAIN ?= ./cmd/pxprobe
 NAME ?= pxprobe
-HOST_OS := $(shell $(GO) env GOHOSTOS)
-HOST_ARCH := $(shell $(GO) env GOHOSTARCH)
+# The host queries run while Make is parsing, before build/app.sh is started.
+APP_QUERY_ENV :=
+ifneq ($(filter app check-app,$(MAKECMDGOALS)),)
+APP_QUERY_ENV := GOTOOLCHAIN=local GOPROXY=off GONOPROXY=none GOVCS='*:off' GOWORK=off
+endif
+HOST_OS := $(shell $(APP_QUERY_ENV) $(GO) env GOHOSTOS)
+HOST_ARCH := $(shell $(APP_QUERY_ENV) $(GO) env GOHOSTARCH)
 TARGET_OS ?= $(HOST_OS)
 TARGET_ARCH ?= $(HOST_ARCH)
 TARGET := $(TARGET_OS)-$(TARGET_ARCH)

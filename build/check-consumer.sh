@@ -42,19 +42,8 @@ go mod edit "-replace=github.com/GvozdevAD/gopxlib=$repo"
 go mod tidy -diff
 
 # 3. Build with explicit include/lib paths and the mode tags.
-tags=px_make
-ldflags=-linkmode=external
-if [ "$mode" = static ]; then
-  tags=px_static,px_make
-else
-  case "$host_os" in
-    darwin) ldflags='-linkmode=external -extldflags=-Wl,-rpath,@loader_path' ;;
-    linux)  ldflags='-linkmode=external -extldflags=-Wl,-rpath,$ORIGIN' ;;
-  esac
-fi
-CGO_ENABLED=1 \
-  CGO_CPPFLAGS="-I$bdir/include" CGO_LDFLAGS="-L$bdir/lib" \
-  go build -mod=readonly -tags "$tags" -ldflags "$ldflags" -o "$work/app" .
+. "$repo/build/app-go.sh"
+build_go_app "$host_os" "${target#*-}" "$mode" "${CC:-$(go env CC)}" "$bdir" "$work/app"
 
 # 4. Run outside the checkout, without library path fallbacks.
 rundir="$work/run"

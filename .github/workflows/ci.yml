@@ -45,3 +45,12 @@ jobs:
 
       - name: External consumer module, static and dynamic
         run: make check-consumer
+
+      - name: Verify the external app and reject stale binaries after a failed build
+        run: |
+          make check-app
+          if make check-app CC="$RUNNER_TEMP/s10b-absent-compiler" > "$RUNNER_TEMP/s10b-negative.log" 2>&1; then
+            echo "check-app accepted a failed build" >&2
+            exit 1
+          fi
+          grep -F 'missing C compiler:' "$RUNNER_TEMP/s10b-negative.log"

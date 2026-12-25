@@ -345,27 +345,32 @@ placed next to the executable with a relative loader path (`$ORIGIN` on Linux,
 
 Requirements on the build machine: the Go version from `go.mod`, cgo with a
 C compiler, GNU Make, CMake 3.21 or later, and `readelf` (Linux) or `otool`
-(macOS) for the link check. Nothing is installed automatically.
+(macOS) for the link check. Windows cross-builds need the MinGW-w64 compiler
+and its objdump. Checksum verification uses shasum or sha256sum. The Go
+toolchain and required Go modules must already be available locally.
+The app command uses GOWORK=off and resolves the module in DIR independently
+of a surrounding workspace. It disables automatic Go toolchain switching
+and module fetching.
 
 The command builds only: it does not run your application, does not copy test
 data, and does not create or modify files inside `DIR`, including `go.mod`
 and `go.sum`. Your module keeps the gopxlib version it selected:
 
-- a local `replace` to a gopxlib checkout is the verified combination; the
-  pxlib pin of that checkout is checked against the local recipe (pxlib
-  0.6.10) and a mismatch is rejected;
-- a published version resolved from the module cache builds with a warning,
-  because its compatibility with the locally built pxlib 0.6.10 is not
-  confirmed by this checkout.
+- The effective module directory comes from `go list -m`, including any
+  local `replace`. A pxlib version mismatch in its build recipe fails the
+  build. A missing recipe generates a warning.
+- Packages are checked with the selected GOOS, GOARCH and build tags.
 
-The pxlib sources are taken from the local archive
-`.build/pxlib_0.6.10.orig.tar.xz`, whose SHA-256 must match the pin in
-`build/pxlib/CMakeLists.txt`. The command never downloads anything; if the
-archive is missing, it reports the expected path instead. Built pxlib headers
-and libraries are cached in `.build/<os>-<arch>/<mode>` per mode, compiler,
-and recipe; a completed cache is reused, so a repeated build performs zero
-pxlib C compilations, while changes to your application always land in a new
-executable. An incomplete build tree is resumed, not deleted.
+The pxlib sources come from the pre-existing local archive
+`.build/pxlib_0.6.10.orig.tar.xz`. Its SHA-256 must match the pin in
+`build/pxlib/CMakeLists.txt`. If the archive is missing, the command
+reports the expected path. The app cache under `.build/app/` is separate
+from the ordinary Make builds. Its keys include the target, link mode,
+archive and recipe hashes, compiler identity and flags. Only completed
+builds with matching header and library checksums can be reused. A new
+configuration or an incomplete entry gets a separate directory.
+A warm run still builds your Go application and can reuse pxlib without
+compiling its C sources again.
 
 Bundling the pxlib C sources inside the Go module is discussed separately
 (S15); this command always links a locally built pxlib.
@@ -385,7 +390,10 @@ The executable may still depend on system libraries.
 
 `make check-consumer` additionally builds and runs the external `consumer/`
 module in both modes, outside the repository, and verifies the resulting
-links with `otool`/`readelf`.
+links with `otool`/`readelf`. Use `make check-app` to exercise `make app`
+with a copy of the bundled consumer on Linux or macOS. This check keeps
+its build files and binaries in a private temporary directory and prints
+the path so you can inspect the result.
 
 ## Compatibility
 

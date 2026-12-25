@@ -12,6 +12,7 @@
 # All work products are retained (no cleanup).
 set -eu
 export LC_ALL=C
+export GOTOOLCHAIN=local GOPROXY=off GONOPROXY=none GOVCS='*:off' GOWORK=off
 
 repo=${1-}
 [ -n "$repo" ] && [ -d "$repo" ] || { echo "check-app: usage: check-app.sh /path/to/gopxlib" >&2; exit 2; }
@@ -19,6 +20,19 @@ repo=${1-}
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/gopxlib-check-app.XXXXXX")
 printf 'check-app: work directory retained: %s\n' "$work"
+
+# Use the product Makefile and recipes but keep their output out of the
+# project's dist/. The consumer still imports the actual checkout.
+builder="$work/builder"
+mkdir -p "$builder/.build"
+cp "$repo/Makefile" "$repo/go.mod" "$repo/go.sum" "$builder/"
+cp -R "$repo/build" "$builder/"
+archive=pxlib_0.6.10.orig.tar.xz
+if [ ! -f "$repo/.build/$archive" ]; then
+  echo "check-app: missing $repo/.build/$archive" >&2
+  exit 2
+fi
+cp "$repo/.build/$archive" "$builder/.build/"
 
 consumer="$work/consumer app"
 mkdir -p "$consumer"
@@ -38,8 +52,8 @@ snapshot() {
 }
 
 target="$(go env GOHOSTOS)-$(go env GOHOSTARCH)"
-static_bin="$repo/dist/$target/app/static/app"
-dynamic_bin="$repo/dist/$target/app/dynamic/app"
+static_bin="$builder/dist/$target/app/static/app"
+dynamic_bin="$builder/dist/$target/app/dynamic/app"
 
 case "$(go env GOHOSTOS)" in
   darwin) lib=libpx.dylib ;;
@@ -49,8 +63,15 @@ esac
 
 before=$(snapshot "$consumer")
 
-# Both modes in one command, from the checkout root.
-make -C "$repo" app DIR="$consumer" 2>&1 | tee "$work/make-app.log"
+# Both modes in one command, with a private output directory.
+# POSIX /bin/sh has no portable pipefail. Never test stale output on failure.
+if make -C "$builder" app DIR="$consumer" > "$work/make-app.log" 2>&1; then
+  cat "$work/make-app.log"
+else
+  status=$?
+  cat "$work/make-app.log" >&2
+  exit "$status"
+fi
 
 after=$(snapshot "$consumer")
 if [ "$before" != "$after" ]; then
@@ -61,21 +82,21 @@ fi
 
 fail=0
 [ -f "$static_bin" ] || { echo "check-app: missing $static_bin" >&2; fail=1; }
-[ ! -e "$repo/dist/$target/app/static/$lib" ] || { echo "check-app: unexpected $lib next to the static app" >&2; fail=1; }
+[ ! -e "$builder/dist/$target/app/static/$lib" ] || { echo "check-app: unexpected $lib next to the static app" >&2; fail=1; }
 [ -f "$dynamic_bin" ] || { echo "check-app: missing $dynamic_bin" >&2; fail=1; }
-[ -s "$repo/dist/$target/app/dynamic/$lib" ] || { echo "check-app: missing $repo/dist/$target/app/dynamic/$lib" >&2; fail=1; }
+[ -s "$builder/dist/$target/app/dynamic/$lib" ] || { echo "check-app: missing $builder/dist/$target/app/dynamic/$lib" >&2; fail=1; }
 [ "$fail" = 0 ] || exit 1
 
 # Run each executable in an isolated directory with the test data copied in.
 for mode in static dynamic; do
-  bin="$repo/dist/$target/app/$mode/app"
+  bin="$builder/dist/$target/app/$mode/app"
   rundir="$work/run-$mode"
   mkdir -p "$rundir"
   cp "$bin" "$rundir/app"
   cp "$repo/testdata/people.db" "$repo/testdata/empty.db" \
      "$repo/testdata/attachments.db" "$repo/testdata/attachments.mb" "$rundir/"
   if [ "$mode" = dynamic ]; then
-    cp "$repo/dist/$target/app/dynamic/$lib" "$rundir/$lib"
+    cp "$builder/dist/$target/app/dynamic/$lib" "$rundir/$lib"
   fi
   expected="PASS people.db values
 PASS empty.db count and bounds
@@ -86,7 +107,7 @@ consumer: all checks passed"
   printf '%s\n' "$expected" > "$work/expected-$mode.out"
   ( cd "$rundir" && env -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH ./app "$rundir" ) \
     > "$work/run-$mode.out" 2> "$work/run-$mode.err"
-  if ! cmp -s "$work/expected-$mode.out" "$work/run-$mode.out"; then
+  if [ -s "$work/run-$mode.err" ] || ! cmp -s "$work/expected-$mode.out" "$work/run-$mode.out"; then
     echo "check-app: $mode output mismatch" >&2
     cat "$work/run-$mode.out" >&2
     cat "$work/run-$mode.err" >&2
