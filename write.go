@@ -66,7 +66,9 @@ func writeNotImplemented(op string) error {
 // the previous record count: pxlib may reuse a free position, so use the
 // returned number, not Count()-1. A record that does not fit is rejected
 // with ErrInvalidValue (or ErrUndecodable for an unmapped text rune)
-// before any file is modified.
+// before any file is modified. If the inserted record cannot be confirmed
+// on disk (file flush or size check fails), the call returns an error and
+// the record stays pending in the table until Close.
 func (t *Table) Insert(values ...any) (int, error) {
 	if err := t.checkWriteAccess(); err != nil {
 		return -1, fmt.Errorf("insert: %w", err)

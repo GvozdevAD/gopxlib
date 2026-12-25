@@ -11,9 +11,10 @@
 #include <paradox.h>
 #endif
 
-// px_flush is pxlib internal (px_io.h is not part of the prepared public
-// include set); pxlib writes the cached data block to the stream.
-int px_flush(pxdoc_t *p, pxstream_t *dummy);
+// The cached data block is written out by flush_inserted_block below,
+// mirroring pxlib 0.6.10 px_flush (px_px_io.c). Calling px_flush across
+// the module boundary does not work against the shared pxlib on Windows,
+// where the internal symbol is not exported from px.dll.
 #include <stdint.h>
 #include <math.h>
 #ifdef _WIN32
@@ -533,6 +534,26 @@ void gpx_alpha_free(const gpx_table *t, char *v) {
     }
 }
 
+// Writes the cached data block to the file, mirroring pxlib 0.6.10
+// px_flush (px_px_io.c) for the non-encrypted layout. The write gate
+// keeps px_encryption at zero, so pxlib's encryption branch cannot apply
+// to a table opened for writing. pxlib's own PX_close still runs its
+// px_flush, which is a no-op once the block is written out.
+static int flush_inserted_block(gpx_table *t) {
+    pxdoc_t *doc = t->doc;
+    if (!doc->curblockdirty || doc->curblock == NULL || doc->curblocknr < 1)
+        return 0;
+    const pxhead_t *h = doc->px_head;
+    long blocksize = (long)h->px_maxtablesize * 0x400;
+    long pos = (long)h->px_headersize + (doc->curblocknr - 1) * blocksize;
+    if (fseek(t->fp, pos, SEEK_SET) != 0)
+        return -1;
+    if (fwrite(doc->curblock, 1, (size_t)blocksize, t->fp) != (size_t)blocksize)
+        return -1;
+    doc->curblockdirty = 0;
+    return 0;
+}
+
 int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
     if (!t || !t->doc || !t->doc->px_head || !vals || n <= 0)
         return -1;
@@ -621,18 +642,40 @@ int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
     doc->free(doc, arr);
 
     if (recno >= 0) {
-        // pxlib keeps the last data block in a memory cache and writes it
-        // to the stream only on a block switch or at close; force it out
-        // so the file (and the cached size below) reflects the insert.
-        px_flush(doc, doc->px_stream);
-        // The stream writes still sit in the stdio buffer, which fstat
-        // cannot see; flush this table's own stream first.
-        fflush(t->fp);
+        // pxlib keeps the last data block in a one-block memory cache and
+        // reaches the file only through it: px_write is the only place that
+        // marks the cache dirty (px_px_io.c), a block is loaded from the
+        // file before it is touched in a cold cache, and pxlib's flows
+        // fully initialize a new block (header plus body) before any
+        // partial write. The cached block therefore always holds the
+        // freshly written record. Publishing it is required, not optional:
+        // PX_insert_record leaves the record in the cache until a flush or
+        // PX_close.
+        if (flush_inserted_block(tt) != 0) {
+            snprintf(tt->message, sizeof tt->message,
+                     "record %d was inserted, but writing the cached block to the file failed (errno %d)",
+                     recno, errno);
+            return -1;
+        }
+        // The block write still sits in the stdio buffer, which fstat
+        // cannot see; flush this table's own stream first. The record
+        // stays pending in the pxlib cache until Close.
+        if (fflush(t->fp) != 0) {
+            snprintf(tt->message, sizeof tt->message,
+                     "record %d was inserted, but flushing the file failed (errno %d)",
+                     recno, errno);
+            return -1;
+        }
         // The read path caps record positions by the size captured at
-        // open, so refresh it.
+        // open, so refresh it. A failed fstat cannot confirm that the
+        // record reached the file, so report the failure.
         int64_t sz = opened_file_size(t->fp);
-        if (sz >= 0)
-            tt->opened_size = sz;
+        if (sz < 0) {
+            snprintf(tt->message, sizeof tt->message,
+                     "record %d was inserted, but the file size could not be determined", recno);
+            return -1;
+        }
+        tt->opened_size = sz;
     }
     return recno;
 }

@@ -149,9 +149,11 @@ void gpx_in_free(unsigned char *p);
 /* Inserts one record covering every field of the table in on-disk order.
  * Returns the record number pxlib assigned (>= 0, not necessarily the
  * previous count) and refreshes the cached file size, or -1 on failure
- * (gpx_table_message explains; gpx_table_status stays GPX_OK). The pxval_t
- * array and all value copies are allocated and released by this function.
- */
+ * (gpx_table_message explains; gpx_table_status stays GPX_OK). A -1 after
+ * a successful pxlib insert means the file could not be flushed or sized;
+ * the record stays pending in the pxlib cache until gpx_table_close. The
+ * pxval_t array and all value copies are allocated and released by this
+ * function. */
 int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n);
 
 // gpx_table_close releases exactly the resources allocated for t. Call it

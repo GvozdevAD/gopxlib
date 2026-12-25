@@ -43,6 +43,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - `pxprobe meta <table.db>` prints the header snapshot, with the file
   format mapped to the Paradox release it denotes.
 
+### Fixed
+
+- `Table.Insert` now returns an error when the inserted record cannot be
+  confirmed on disk (file flush or size check fails) instead of reporting
+  success; the record stays pending in the table until `Close`.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

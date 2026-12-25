@@ -333,6 +333,53 @@ func TestInsertRejectsBCD(t *testing.T) {
 	assertUnchanged(t, p, before)
 }
 
+// An inserted record must reach the file while the writer is still open:
+// an independent read-only handle, with its own pxlib state and its own
+// file-size snapshot taken at its open, sees the new count and record
+// before the writer closes. This fails if the insert is left in pxlib's
+// block cache instead of being flushed to the file.
+func TestInsertVisibleToIndependentReader(t *testing.T) {
+	cases := []struct {
+		name      string
+		fixture   string
+		values    []any
+		wantName  string
+		wantCount int
+	}{
+		{"into existing block", "people.db", []any{int32(31), "Flo"}, "Flo", 4},
+		{"into new block", "empty.db", []any{int32(7)}, "", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tbl, p := openWriteCopy(t, tc.fixture)
+			n, err := tbl.Insert(tc.values...)
+			if err != nil {
+				t.Fatalf("insert: %v", err)
+			}
+			ro, err := gopxlib.Open(p)
+			if err != nil {
+				t.Fatalf("independent reader open: %v", err)
+			}
+			defer ro.Close()
+			if count, err := ro.Count(); err != nil || count != tc.wantCount {
+				t.Fatalf("independent reader count: got %d, %v; want %d", count, err, tc.wantCount)
+			}
+			row, err := ro.Read(n)
+			if err != nil {
+				t.Fatalf("independent reader read %d: %v", n, err)
+			}
+			if got, _ := row.Get("ID"); got != tc.values[0] {
+				t.Fatalf("independent reader ID: got %v, want %v", got, tc.values[0])
+			}
+			if tc.wantName != "" {
+				if got, _ := row.Get("NAME"); got != tc.wantName {
+					t.Fatalf("independent reader NAME: got %v, want %v", got, tc.wantName)
+				}
+			}
+		})
+	}
+}
+
 // A modification through one copy of the table must end a running
 // iteration with exactly one explicit error.
 func TestRowsStopsWhenTableModified(t *testing.T) {
