@@ -99,7 +99,7 @@ func TestInsertCrossesBlockBoundary(t *testing.T) {
 	// ids, so the inserted range starts above them.
 	base := int32(1000)
 	want := 200
-	for i := 0; i < want; i++ {
+	for i := range want {
 		id := base + int32(i)
 		n, err := tbl.Insert(id, fmt.Sprintf("rec%03d", i))
 		if err != nil {
@@ -150,7 +150,7 @@ func TestInsertCrossesBlockBoundary(t *testing.T) {
 		t.Fatalf("reopened count: got %d, %v; want %d", count, err, 3+want)
 	}
 	seen := make(map[int32]int, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		row, err := ro.Read(i)
 		if err != nil {
 			t.Fatalf("reopened read %d: %v", i, err)
@@ -165,7 +165,7 @@ func TestInsertCrossesBlockBoundary(t *testing.T) {
 			t.Fatalf("reopened: id %d appears %d times, want 1", wantID, seen[wantID])
 		}
 	}
-	for i := 0; i < want; i++ {
+	for i := range want {
 		id := base + int32(i)
 		if seen[id] != 1 {
 			t.Fatalf("reopened: inserted id %d appears %d times, want 1", id, seen[id])
