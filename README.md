@@ -112,6 +112,14 @@ vertical list of field names and values. The probe quotes text containing
 control characters, surrounding whitespace, an initial double quote, the
 empty string, or the literal `NULL`. An unquoted `NULL` denotes a null field.
 
+`go run ./cmd/pxprobe insert table.db` interactively appends one record:
+it lists the fields with their accepted input form, prompts for a value per
+field in on-disk order (empty line = NULL), and inserts with a single
+call. Ctrl-D, a bad value, or a rejected field aborts without touching
+the file, and the rejected insert prints the field name and reason.
+BCD fields are rejected in this release (pxlib 0.6.10 scale defect), and
+NULL is rejected for AutoInc and Bytes fields.
+
 On the first run, `make check` downloads pxlib, verifies its checksum, and
 prepares the C headers and libraries. It runs a smoke test, `go vet`, and the
 Go tests with both static and dynamic linking. Once the dependencies are

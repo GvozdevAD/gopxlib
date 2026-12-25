@@ -23,6 +23,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 3 && os.Args[1] == "insert" {
+		if err := runInsert(os.Args[2], os.Stdin); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	switch len(os.Args) {
 	case 1:
 		if _, err := fmt.Fprintln(os.Stdout, "pxlib", native.Version()); err != nil {
@@ -33,6 +40,8 @@ func main() {
 	case 2:
 	default:
 		fmt.Fprintln(os.Stderr, "usage: pxprobe [table.db]")
+		fmt.Fprintln(os.Stderr, "       pxprobe meta table.db")
+		fmt.Fprintln(os.Stderr, "       pxprobe insert table.db")
 		os.Exit(2)
 	}
 	if err := dump(os.Stdout, os.Args[1]); err != nil {

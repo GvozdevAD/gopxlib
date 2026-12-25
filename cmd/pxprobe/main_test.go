@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -78,4 +79,139 @@ func TestDumpEscapesFieldNamesAndValues(t *testing.T) {
 	if strings.Count(out.String(), "\n") != 10 || !strings.Contains(out.String(), `"N\nME"  "A\nB"`) {
 		t.Errorf("unexpected dump %q", out.String())
 	}
+}
+
+func copyFixture(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(p, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRunInsertAppendsRecord(t *testing.T) {
+	p := copyFixture(t, "people.db")
+	if err := runInsert(p, strings.NewReader("42\nDana\n")); err != nil {
+		t.Fatalf("runInsert: %v", err)
+	}
+	ro, err := gopxlib.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	count, err := ro.Count()
+	if err != nil || count != 4 {
+		t.Fatalf("count: got %d, %v; want 4", count, err)
+	}
+	row, err := ro.Read(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, _ := row.Get("ID"); id != int32(42) {
+		t.Fatalf("ID: got %v, want 42", id)
+	}
+	if name, _ := row.Get("NAME"); name != "Dana" {
+		t.Fatalf("NAME: got %v, want Dana", name)
+	}
+}
+
+func TestRunInsertAbortBeforeWrite(t *testing.T) {
+	p := copyFixture(t, "people.db")
+	before, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One value, then end-of-input: the record must not be written.
+	if err := runInsert(p, strings.NewReader("42\n")); err != nil {
+		t.Fatalf("abort is not an error: %v", err)
+	}
+	after, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("table file changed after an aborted insert")
+	}
+	ro, err := gopxlib.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if count, err := ro.Count(); err != nil || count != 3 {
+		t.Fatalf("count: got %d, %v; want 3", count, err)
+	}
+}
+
+func TestRunInsertRejectsBadValue(t *testing.T) {
+	p := copyFixture(t, "people.db")
+	before, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runInsert(p, strings.NewReader("not-a-number\nDana\n"))
+	if err == nil {
+		t.Fatal("bad value accepted")
+	}
+	after, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("table file changed after a rejected insert")
+	}
+}
+
+func TestParseFieldValue(t *testing.T) {
+	for _, tc := range []struct {
+		kind gopxlib.Kind
+		line string
+		want any
+	}{
+		{gopxlib.KindAlpha, "", nil},
+		{gopxlib.KindAlpha, "Привет", "Привет"},
+		{gopxlib.KindShort, "7", int16(7)},
+		{gopxlib.KindShort, "-32767", int16(-32767)},
+		{gopxlib.KindLong, "2147483647", int32(2147483647)},
+		{gopxlib.KindAutoInc, "5", int32(5)},
+		{gopxlib.KindLogical, "y", true},
+		{gopxlib.KindLogical, "0", false},
+		{gopxlib.KindNumber, "0.5", 0.5},
+		{gopxlib.KindCurrency, "-1.25", -1.25},
+		{gopxlib.KindBCD, "12.3456", "12.3456"},
+		{gopxlib.KindBytes, "00ff01", []byte{0, 255, 1}},
+		{gopxlib.KindDate, "2000-02-29", time.Date(2000, 2, 29, 0, 0, 0, 0, time.UTC)},
+		{gopxlib.KindTime, "12:34:56.789", 12*time.Hour + 34*time.Minute + 56*time.Second + 789*time.Millisecond},
+		{gopxlib.KindTime, "00:00:00", time.Duration(0)},
+		{gopxlib.KindTimestamp, "2000-02-29 12:34:56.789", time.Date(2000, 2, 29, 12, 34, 56, 789000000, time.UTC)},
+	} {
+		got, err := parseFieldValue(gopxlib.Field{Kind: tc.kind}, tc.line)
+		if err != nil {
+			t.Errorf("%s %q: %v", tc.kind, tc.line, err)
+			continue
+		}
+		if !equalValues(got, tc.want) {
+			t.Errorf("%s %q: got %#v, want %#v", tc.kind, tc.line, got, tc.want)
+		}
+	}
+	for _, line := range []string{"", "abc"} {
+		if _, err := parseFieldValue(gopxlib.Field{Kind: gopxlib.KindShort}, line); err == nil && line != "" {
+			t.Errorf("int16 %q: accepted, want an error", line)
+		}
+	}
+}
+
+func equalValues(a, b any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if ab, ok := a.([]byte); ok {
+		bb, ok := b.([]byte)
+		return ok && string(ab) == string(bb)
+	}
+	return fmt.Sprint(a) == fmt.Sprint(b)
 }
