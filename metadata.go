@@ -19,7 +19,11 @@ type Metadata struct {
 	// code page; empty when the header has no name.
 	TableName string
 	// AutoIncCounter is the raw header counter; it does not predict the
-	// next identifier.
+	// next identifier. Insert through this table never advances it: an
+	// explicit AutoInc value is stored as given and a NULL insert is
+	// rejected. A NULL AutoInc insert by another pxlib-based application
+	// advances it, and the generated value may collide with an explicitly
+	// stored one.
 	AutoIncCounter int32
 	// NumRecords and NumFields match Count and len(Fields) for an
 	// unmodified table.

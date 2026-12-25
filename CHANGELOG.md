@@ -25,6 +25,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Documented the AutoInc insert semantics: an explicit value is stored as
+  given without advancing the header auto-increment counter (pxlib
+  advances it only on a NULL insert, which gopxlib rejects), the field is
+  not enforced unique, and a NULL AutoInc insert by another pxlib-based
+  application stores counter+1, which may collide with an explicitly
+  stored value. Pinned by a regression test.
 - `WithWrite` no longer reports every validated record as
   `ErrUnsupported`; Insert writes the supported kinds. Update and Delete
   remain not implemented in this release.
@@ -51,7 +57,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   for `ErrAlphaNUL` instead of being read shorter; NUL padding and
   full-width values without a NUL are read exactly as before. The
   read/write asymmetry is now documented on `Row.Get`: gopxlib never
-  writes such a value, `Insert` rejects NUL bytes in Alpha.- `Table.Insert` now returns an error when the inserted record cannot be
+  writes such a value, `Insert` rejects NUL bytes in Alpha.
+- `Table.Insert` now returns an error when the inserted record cannot be
   confirmed on disk (file flush or size check fails) instead of reporting
   success; the record stays pending in the table until `Close`.
 - `Table.Insert` reports a failed flush or size check with an error that

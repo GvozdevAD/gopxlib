@@ -63,6 +63,13 @@ func writeNotImplemented(op string) error {
 // cannot be preserved. BCD fields are rejected for any value because
 // pxlib 0.6.10 writes them with a corrupted scale.
 //
+// An explicit AutoInc value is stored as given: it does not advance the
+// header auto-increment counter (pxlib advances it only on a NULL insert,
+// which this release rejects) and it is not checked for uniqueness, so it
+// may duplicate an already stored value. A NULL AutoInc insert performed
+// by another pxlib-based application stores counter+1, which may coincide
+// with a value inserted explicitly through this library.
+//
 // Insert returns the record number pxlib assigned. It is not necessarily
 // the previous record count: pxlib may reuse a free position, so use the
 // returned number, not Count()-1. A record that does not fit is rejected

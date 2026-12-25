@@ -63,6 +63,11 @@ are validated but not implemented yet — they return `ErrUnsupported` and
 leave the file unchanged. BCD fields are rejected for any value on write
 because pxlib 0.6.10 stores a corrupted scale, and NULL is rejected for
 AutoInc and Bytes fields because it cannot be preserved on re-read.
+An explicit AutoInc value is stored as given without advancing the header
+auto-increment counter (pxlib advances it only on a NULL insert, which is
+rejected), and it is not checked for uniqueness: it may duplicate an
+already stored value, and a NULL AutoInc insert by another pxlib-based
+application stores counter+1, which may collide with it.
 
 - A table opened without `WithWrite` returns `ErrReadOnly` from all
   three operations.
@@ -248,7 +253,8 @@ for _, f := range fields {
 records. It reports the format in tenths (`FormatVersion`, 70 is Paradox
 7.0), the header `CodePage` independent of `WithEncoding`, the header
 `SortOrder` byte (0-255), a nonzero encryption marker (`Encrypted`), the
-raw `AutoIncCounter` (it does not predict the next identifier), the table
+raw `AutoIncCounter` (it does not predict the next identifier and is not
+advanced by `Insert` in this table; see Writing), the table
 name from the header, and the record and field counts. The snapshot stays
 available after `Close`.
 

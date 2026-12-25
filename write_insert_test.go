@@ -433,3 +433,74 @@ func TestRowsUnmodifiedIteration(t *testing.T) {
 		t.Fatalf("rows: got %d, want 4", rows)
 	}
 }
+
+// An explicit AutoInc value is stored as given and must not advance the
+// header auto-increment counter: pxlib advances it only on a NULL insert,
+// which this release rejects. The counter is patched to a nonzero value
+// so that "not advanced" is a meaningful assertion (the fixture ships
+// with counter 0).
+func TestInsertExplicitAutoIncDoesNotMoveCounter(t *testing.T) {
+	const counter = int32(999)
+	src := patchCopy(t, "testdata/numbers.db", "autoinc_counter.db", func(b []byte) {
+		// pxlib TPxHeader: autoInc is the little-endian 32-bit value at
+		// byte 0x49 of the header.
+		patchLE32(b, 0x49, uint32(counter))
+	})
+	tbl, err := gopxlib.Open(src, gopxlib.WithWrite())
+	if err != nil {
+		t.Fatalf("open with WithWrite: %v", err)
+	}
+	m0, err := tbl.Metadata()
+	if err != nil {
+		t.Fatalf("Metadata: %v", err)
+	}
+	if m0.AutoIncCounter != counter {
+		t.Fatalf("patched counter: got %d, want %d", m0.AutoIncCounter, counter)
+	}
+	// numbers.db on-disk order: S (Short), L (Long), A (AutoInc),
+	// F (Logical), N (Number).
+	n, err := tbl.Insert(int16(1), int32(2), int32(5), true, 0.5)
+	if err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	m1, err := tbl.Metadata()
+	if err != nil {
+		t.Fatalf("Metadata after insert: %v", err)
+	}
+	if m1.AutoIncCounter != counter {
+		t.Fatalf("counter after an explicit AutoInc insert: got %d, want %d (must not advance)",
+			m1.AutoIncCounter, counter)
+	}
+	row, err := tbl.Read(n)
+	if err != nil {
+		t.Fatalf("read inserted record: %v", err)
+	}
+	if a, _ := row.Get("A"); a != int32(5) {
+		t.Fatalf("record %d A: got %v, want 5 (the explicit value)", n, a)
+	}
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	ro, err := gopxlib.Open(src)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer ro.Close()
+	m2, err := ro.Metadata()
+	if err != nil {
+		t.Fatalf("Metadata after reopen: %v", err)
+	}
+	if m2.AutoIncCounter != counter {
+		t.Fatalf("counter after reopen: got %d, want %d", m2.AutoIncCounter, counter)
+	}
+	if count, err := ro.Count(); err != nil || count != 6 {
+		t.Fatalf("reopened count: got %d, %v; want 6", count, err)
+	}
+	row, err = ro.Read(n)
+	if err != nil {
+		t.Fatalf("reopen read: %v", err)
+	}
+	if a, _ := row.Get("A"); a != int32(5) {
+		t.Fatalf("reopened record %d A: got %v, want 5", n, a)
+	}
+}
