@@ -2,15 +2,16 @@
 package native
 
 /*
-// Make provides target-specific include and library paths. The local
-// fallback is for direct Go commands after preparing the host library.
-#cgo !px_make CFLAGS: -I${SRCDIR}/include
-#cgo !px_make LDFLAGS: -L${SRCDIR}/../../.build/lib
-#cgo px_static LDFLAGS: -lgopx_static
-#cgo !px_static LDFLAGS: -lpx
+// The pxlib link mode is selected by the files in this package, not by
+// #cgo build constraints, because #cgo constraint tokens are OR-ed: a
+// condition that needs both a positive and a negative tag cannot be
+// written in one directive. Each mode file therefore carries its own
+// #cgo lines, guarded by a //go:build expression.
+//
+// Bundled pxlib (the default, no special tags) is selected by
+// cgo_bundled.go; the external modes by cgo_static.go and
+// cgo_dynamic.go. pxlib uses libm on the UNIX targets.
 #cgo linux darwin LDFLAGS: -lm
-#cgo linux,!px_make,!px_static LDFLAGS: -Wl,-rpath,${SRCDIR}/../../.build/lib
-#cgo darwin,!px_make,!px_static LDFLAGS: -Wl,-rpath,${SRCDIR}/../../.build/lib
 #include "table.h"
 */
 import "C"

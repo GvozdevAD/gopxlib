@@ -268,9 +268,39 @@ Use `errors.Is` to check wrapped errors.
 
 ## Use gopxlib in another Go module
 
-The Go module uses cgo. You also need the pxlib headers and library for
-your target. The following commands build them on Linux or macOS using
-a checkout of the same gopxlib revision as your application.
+The Go module uses cgo. By default pxlib 0.6.10 is **bundled**: its C
+sources are part of the module (`internal/native/pxb_*`) and compiled by
+cgo. You only need the Go version from `go.mod`, cgo enabled, and a C
+compiler for your target. There is no pxlib to install, no Make, CMake,
+`go generate`, build tag, or `CGO_*FLAGS` to set:
+
+```sh
+go build .
+```
+
+The resulting application does not need a separate pxlib library; system
+libraries of the target OS are fine.
+
+Three link modes exist. Bundled is the default; the external modes link a
+pxlib you prepared yourself and are the escape hatch for custom pxlib
+builds:
+
+| Mode | Build tags | pxlib source |
+| --- | --- | --- |
+| Bundled (default) | none | the `internal/native/pxb_*` sources in the module |
+| External static | `px_static` (or `px_static,px_make`) | a prepared static archive and public headers |
+| External dynamic | `px_dynamic` or `px_make` | a prepared shared library and public headers |
+
+`px_static` and `px_dynamic` are mutually exclusive; setting both fails the
+build with a clear configuration error before linking. The `px_make` tag
+means "the include and library paths come from the environment" (Make or
+`CGO_*FLAGS`) instead of the development fallbacks in a gopxlib checkout.
+
+### External pxlib (prepared library)
+
+You need the pxlib public headers and library for your target. The commands
+below build them on Linux or macOS using a checkout of the same gopxlib
+revision as your application.
 
 Run the commands from your application's module directory after importing
 `github.com/GvozdevAD/gopxlib` in your code. Set `repo` to an absolute path
@@ -290,7 +320,7 @@ go mod edit "-replace=github.com/GvozdevAD/gopxlib=$repo"
 go mod tidy
 ```
 
-To link pxlib into your application, run
+To link pxlib statically into your application, run
 
 ```sh
 make -C "$repo" MODE=static native
@@ -315,7 +345,20 @@ CGO_ENABLED=1 CGO_CPPFLAGS="-I$b/include" CGO_LDFLAGS="-L$b/lib" \
 cp "$b/lib/$lib" .
 ```
 
-The `px_make` tag disables the development paths in the checkout.
+### Updating the bundled pxlib
+
+The bundled sources are generated, not hand-edited. To regenerate them from
+the pinned release archive, library maintainers run
+
+```sh
+go run ./internal/cmd/genpxlib .build/pxlib_0.6.10.orig.tar.xz <fresh-dir>
+```
+
+The tool verifies the archive SHA-256 before writing, applies the
+transformations documented in `internal/cmd/genpxlib/README.md`, and refuses
+to overwrite existing files. The original notices and the pxlib license
+text are preserved (`internal/native/pxb_COPYING`, `NOTICE`).
+
 The [consumer](consumer/) module demonstrates the public API.
 
 ## Build your application from the gopxlib checkout (`make app`)

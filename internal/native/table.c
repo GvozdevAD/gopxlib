@@ -3,7 +3,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef GOPX_BUNDLED_PXLIB
+// Bundled pxlib: the generated public header lives in this package.
+#include <pxb_paradox.h>
+#else
+// External pxlib: the prepared public header is on the include path.
 #include <paradox.h>
+#endif
 #include <stdint.h>
 #ifdef _WIN32
 #include <io.h>
