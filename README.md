@@ -318,6 +318,58 @@ cp "$b/lib/$lib" .
 The `px_make` tag disables the development paths in the checkout.
 The [consumer](consumer/) module demonstrates the public API.
 
+## Build your application from the gopxlib checkout (`make app`)
+
+If your module already depends on `github.com/GvozdevAD/gopxlib`, you can
+build it from the gopxlib repository root in one command. `DIR` is the
+absolute path of your module root (a `go.mod` with `package main` in the
+current directory of that module; spaces in the path are supported).
+
+```sh
+make app DIR="/absolute/path/to/application"      # static and dynamic
+make app DIR="/absolute/path/to/application" MODE=static
+make app DIR="/absolute/path/to/application" MODE=dynamic
+```
+
+Outputs, relative to the checkout:
+
+| Mode | Files |
+| --- | --- |
+| static | `dist/<os>-<arch>/app/static/app` |
+| dynamic | `dist/<os>-<arch>/app/dynamic/app` and the matching `libpx.so`, `libpx.dylib`, or `px.dll` next to it |
+
+On Windows the executable is `app.exe`. Static linking applies to pxlib only;
+the executable may still depend on system libraries. The shared library is
+placed next to the executable with a relative loader path (`$ORIGIN` on Linux,
+`@loader_path` on macOS), so both files stay linked when moved together.
+
+Requirements on the build machine: the Go version from `go.mod`, cgo with a
+C compiler, GNU Make, CMake 3.21 or later, and `readelf` (Linux) or `otool`
+(macOS) for the link check. Nothing is installed automatically.
+
+The command builds only: it does not run your application, does not copy test
+data, and does not create or modify files inside `DIR`, including `go.mod`
+and `go.sum`. Your module keeps the gopxlib version it selected:
+
+- a local `replace` to a gopxlib checkout is the verified combination; the
+  pxlib pin of that checkout is checked against the local recipe (pxlib
+  0.6.10) and a mismatch is rejected;
+- a published version resolved from the module cache builds with a warning,
+  because its compatibility with the locally built pxlib 0.6.10 is not
+  confirmed by this checkout.
+
+The pxlib sources are taken from the local archive
+`.build/pxlib_0.6.10.orig.tar.xz`, whose SHA-256 must match the pin in
+`build/pxlib/CMakeLists.txt`. The command never downloads anything; if the
+archive is missing, it reports the expected path instead. Built pxlib headers
+and libraries are cached in `.build/<os>-<arch>/<mode>` per mode, compiler,
+and recipe; a completed cache is reused, so a repeated build performs zero
+pxlib C compilations, while changes to your application always land in a new
+executable. An incomplete build tree is resumed, not deleted.
+
+Bundling the pxlib C sources inside the Go module is discussed separately
+(S15); this command always links a locally built pxlib.
+
 ## Build the sample CLI
 
 Run these targets from the gopxlib repository root.
