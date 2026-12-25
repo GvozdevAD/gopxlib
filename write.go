@@ -1,6 +1,7 @@
 package gopxlib
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -67,8 +68,9 @@ func writeNotImplemented(op string) error {
 // returned number, not Count()-1. A record that does not fit is rejected
 // with ErrInvalidValue (or ErrUndecodable for an unmapped text rune)
 // before any file is modified. If the inserted record cannot be confirmed
-// on disk (file flush or size check fails), the call returns an error and
-// the record stays pending in the table until Close.
+// on disk (file flush or size check fails), the call returns an error that
+// satisfies errors.Is for ErrWriteFlush and the record stays pending in
+// the table until Close writes it out.
 func (t *Table) Insert(values ...any) (int, error) {
 	if err := t.checkWriteAccess(); err != nil {
 		return -1, fmt.Errorf("insert: %w", err)
@@ -93,6 +95,11 @@ func (t *Table) Insert(values ...any) (int, error) {
 	}
 	n, err := t.t.InsertRecord(vals)
 	if err != nil {
+		if errors.Is(err, native.ErrInsertFlush) {
+			// The record exists but is not durable yet; keep the reason
+			// and expose the flush sentinel for errors.Is.
+			return -1, fmt.Errorf("insert: %w: %s", ErrWriteFlush, err)
+		}
 		return -1, fmt.Errorf("insert: %w", err)
 	}
 	return n, nil

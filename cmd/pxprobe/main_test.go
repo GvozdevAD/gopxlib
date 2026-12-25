@@ -13,6 +13,29 @@ import (
 	"github.com/GvozdevAD/gopxlib"
 )
 
+func TestInsertFailureError(t *testing.T) {
+	flush := gopxlib.ErrWriteFlush
+	rejected := errors.New("pxlib rejected the call")
+	cases := []struct {
+		err    error
+		want   string
+		wantIs bool
+	}{
+		{flush, "insert was not persisted: the inserted record could not be written to the file; it stays pending until Close; the record stays pending until the table is closed", true},
+		{fmt.Errorf("insert: %w", flush), "insert was not persisted: insert: the inserted record could not be written to the file; it stays pending until Close; the record stays pending until the table is closed", true},
+		{rejected, "insert rejected: pxlib rejected the call; table unchanged", false},
+	}
+	for _, tc := range cases {
+		got := insertFailureError(tc.err)
+		if got.Error() != tc.want {
+			t.Errorf("%v: got\n%q\nwant\n%q", tc.err, got, tc.want)
+		}
+		if is := errors.Is(got, gopxlib.ErrWriteFlush); is != tc.wantIs {
+			t.Errorf("%v: errors.Is(ErrWriteFlush) = %v, want %v", tc.err, is, tc.wantIs)
+		}
+	}
+}
+
 func TestFormatValue(t *testing.T) {
 	for _, tc := range []struct {
 		kind  gopxlib.Kind

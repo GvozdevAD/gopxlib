@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -50,7 +51,7 @@ func runInsert(path string, in io.Reader) error {
 
 	n, err := tbl.Insert(values...)
 	if err != nil {
-		return fmt.Errorf("insert rejected: %v; table unchanged", err)
+		return insertFailureError(err)
 	}
 	fmt.Printf("inserted record %d\n", n)
 
@@ -63,6 +64,16 @@ func runInsert(path string, in io.Reader) error {
 		fmt.Printf("  %-12s %s\n", f.Name, formatValue(f.Kind, v))
 	}
 	return nil
+}
+
+// insertFailureError wraps a failed insert, preserving the error chain so
+// callers can still use errors.Is: a flush failure keeps the record
+// pending in the table, every other rejection leaves the table unchanged.
+func insertFailureError(err error) error {
+	if errors.Is(err, gopxlib.ErrWriteFlush) {
+		return fmt.Errorf("insert was not persisted: %w; the record stays pending until the table is closed", err)
+	}
+	return fmt.Errorf("insert rejected: %v; table unchanged", err)
 }
 
 // promptField prints the prompt for one field and reads one input line.

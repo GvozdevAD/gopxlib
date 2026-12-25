@@ -48,6 +48,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - `Table.Insert` now returns an error when the inserted record cannot be
   confirmed on disk (file flush or size check fails) instead of reporting
   success; the record stays pending in the table until `Close`.
+- `Table.Insert` reports a failed flush or size check with an error that
+  satisfies `errors.Is` for `ErrWriteFlush`, distinguishing it from a
+  rejected record; the pending record is written out by a successful
+  `Close`.
+- `Table.Close` now returns an error (identifiable with `errors.Is` as
+  `ErrCloseFlush`) when a pending record could not be written to the file
+  at close time instead of reporting success; a second `Close` still
+  returns `nil`.
 
 ## [0.1.0] - 2026-12-24
 

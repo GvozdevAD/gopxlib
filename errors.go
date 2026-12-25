@@ -25,6 +25,19 @@ var (
 	// was not opened with WithWrite.
 	ErrReadOnly = errors.New("table was opened read-only")
 
+	// ErrWriteFlush is returned by Insert when pxlib accepted the record
+	// but it could not be confirmed on disk (the file flush or size check
+	// failed). The record stays pending in the table: a successful Close
+	// writes it out, a failed Close reports ErrCloseFlush. Use errors.Is
+	// to identify this error and keep the table open to persist the
+	// record.
+	ErrWriteFlush = errors.New("the inserted record could not be written to the file; it stays pending until Close")
+
+	// ErrCloseFlush is returned by Close when a pending record could not
+	// be written to the file at close time. The record is lost; reopen
+	// the table to see what was actually stored.
+	ErrCloseFlush = native.ErrCloseFlush
+
 	// ErrTableModified is returned by Rows when the table was modified
 	// through the same Table (or a copy of it) while the iteration was
 	// running. The iteration ends with this single error.

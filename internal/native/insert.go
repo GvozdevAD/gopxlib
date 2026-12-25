@@ -126,6 +126,18 @@ func (t *Table) InsertRecord(vals []InsertValue) (int, error) {
 		}
 	}
 	if recno < 0 {
+		// The failure paths below return without the success path's
+		// trailing Unlock; release the per-table lock here.
+		t.mu.Unlock()
+		if recno == C.int(C.GPX_INSERT_NOT_PERSISTED) {
+			// pxlib accepted the record; only persistence failed, so it
+			// stays pending until Close. A sentinel lets the caller tell
+			// this apart from a rejected record.
+			if msg != "" {
+				return -1, fmt.Errorf("insert record: %w: %s", ErrInsertFlush, msg)
+			}
+			return -1, fmt.Errorf("insert record: %w", ErrInsertFlush)
+		}
 		if msg != "" {
 			return -1, fmt.Errorf("insert record: %s", msg)
 		}

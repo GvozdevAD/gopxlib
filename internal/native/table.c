@@ -655,7 +655,7 @@ int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
             snprintf(tt->message, sizeof tt->message,
                      "record %d was inserted, but writing the cached block to the file failed (errno %d)",
                      recno, errno);
-            return -1;
+            return GPX_INSERT_NOT_PERSISTED;
         }
         // The block write still sits in the stdio buffer, which fstat
         // cannot see; flush this table's own stream first. The record
@@ -664,7 +664,7 @@ int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
             snprintf(tt->message, sizeof tt->message,
                      "record %d was inserted, but flushing the file failed (errno %d)",
                      recno, errno);
-            return -1;
+            return GPX_INSERT_NOT_PERSISTED;
         }
         // The read path caps record positions by the size captured at
         // open, so refresh it. A failed fstat cannot confirm that the
@@ -673,7 +673,7 @@ int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
         if (sz < 0) {
             snprintf(tt->message, sizeof tt->message,
                      "record %d was inserted, but the file size could not be determined", recno);
-            return -1;
+            return GPX_INSERT_NOT_PERSISTED;
         }
         tt->opened_size = sz;
     }
@@ -690,20 +690,43 @@ void gpx_in_free(unsigned char *p) {
     free(p);
 }
 
-void gpx_table_close(gpx_table *t) {
+int gpx_table_close(gpx_table *t) {
     if (!t)
-        return;
+        return 0;
+    int rc = 0;
+    if (t->doc && t->fp) {
+        // Final checked attempt for a record left pending by a failed
+        // insert. A dirty cached block (block write failed in the insert)
+        // is written out again here; a stream already in error state
+        // (fflush failed after the block was written) is caught by the
+        // checked fclose below. pxlib's PX_close runs px_flush as well,
+        // but it reports nothing, so the checked paths are these two.
+        if (t->doc->curblockdirty && flush_inserted_block(t) != 0) {
+            rc = -1;
+            snprintf(t->message, sizeof t->message,
+                     "closing the table: writing the cached block to the file failed (errno %d)",
+                     errno);
+        }
+    }
     if (t->doc) {
         PX_delete(t->doc);
         t->doc = NULL;
     }
     if (t->fp) {
-        fclose(t->fp);
+        // fclose performs the last fflush of the stream: a pending record
+        // reaches the file only if it succeeds.
+        if (fclose(t->fp) != 0 && rc == 0) {
+            rc = -1;
+            snprintf(t->message, sizeof t->message,
+                     "closing the table: the pending record could not be written to the file (errno %d)",
+                     errno);
+        }
         t->fp = NULL;
     }
     if (t->open)
         release();
     free(t);
+    return rc;
 }
 
 void gpx_libversion(int *major, int *minor, int *patch) {

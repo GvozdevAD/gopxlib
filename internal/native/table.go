@@ -39,6 +39,15 @@ var (
 	// ErrUnsupported is returned when a field type cannot be decoded or an
 	// operation is not implemented in this release yet.
 	ErrUnsupported = errors.New("field type is not supported")
+
+	// ErrInsertFlush is returned by InsertRecord when pxlib accepted the
+	// record but the file could not be flushed or sized; the record stays
+	// pending until Close writes it out.
+	ErrInsertFlush = errors.New("the inserted record could not be written to the file")
+
+	// ErrCloseFlush is returned by Close when a pending record could not be
+	// written to the file at close time.
+	ErrCloseFlush = errors.New("the pending record could not be written to the file at close")
 )
 
 // pxMu serializes every pxlib call and the process-wide PX_boot/PX_shutdown
@@ -209,6 +218,8 @@ func (t *Table) query(op string, call func() C.long) (C.long, error) {
 }
 
 // Close releases the table's C resources. A second Close returns nil.
+// Close returns an error wrapping ErrCloseFlush when a pending record
+// could not be written to the file at close time.
 func (t *Table) Close() error {
 	t.mu.Lock()
 	if t.closed {
@@ -216,11 +227,21 @@ func (t *Table) Close() error {
 		return nil
 	}
 	pxMu.Lock()
-	C.gpx_table_close(t.c)
+	rc := C.gpx_table_close(t.c)
+	msg := ""
+	if rc != 0 {
+		msg = C.GoString(C.gpx_table_message(t.c))
+	}
 	pxMu.Unlock()
 	t.c = nil
 	t.closed = true
 	t.mu.Unlock()
+	if rc != 0 {
+		if msg != "" {
+			return fmt.Errorf("close table: %w: %s", ErrCloseFlush, msg)
+		}
+		return fmt.Errorf("close table: %w", ErrCloseFlush)
+	}
 	return nil
 }
 

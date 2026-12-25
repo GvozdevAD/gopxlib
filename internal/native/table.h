@@ -22,6 +22,11 @@ typedef struct gpx_field {
 #define GPX_ERR_ENCRYPTED_BLOB 5
 #define GPX_ERR_NOT_WRITABLE 6
 
+// Returned by gpx_table_insert when pxlib accepted the record but the file
+// could not be flushed or sized; the record stays pending in the pxlib
+// cache until gpx_table_close writes it out.
+#define GPX_INSERT_NOT_PERSISTED (-2)
+
 // gpx_table_open allocates the table. It returns NULL only when memory is
 // unavailable; otherwise check gpx_table_status() before using the table.
 gpx_table *gpx_table_open(const char *path);
@@ -148,17 +153,23 @@ void gpx_in_free(unsigned char *p);
 
 /* Inserts one record covering every field of the table in on-disk order.
  * Returns the record number pxlib assigned (>= 0, not necessarily the
- * previous count) and refreshes the cached file size, or -1 on failure
- * (gpx_table_message explains; gpx_table_status stays GPX_OK). A -1 after
- * a successful pxlib insert means the file could not be flushed or sized;
- * the record stays pending in the pxlib cache until gpx_table_close. The
- * pxval_t array and all value copies are allocated and released by this
- * function. */
+ * previous count) and refreshes the cached file size, or -1 when pxlib
+ * rejected the record (gpx_table_message explains; gpx_table_status stays
+ * GPX_OK). A return of GPX_INSERT_NOT_PERSISTED means the record was
+ * inserted but persistence failed: the file could not be flushed or sized,
+ * and the record stays pending in the pxlib cache until gpx_table_close.
+ * The pxval_t array and all value copies are allocated and released by
+ * this function. */
 int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n);
 
-// gpx_table_close releases exactly the resources allocated for t. Call it
-// once per successful gpx_table_open, also for a table that failed to open.
-void gpx_table_close(gpx_table *t);
+/* gpx_table_close releases exactly the resources allocated for t and makes
+ * one final checked attempt to write out a pending record: a cached block
+ * left dirty by a failed insert is written again, and fclose's flush is
+ * checked. Returns 0 on success, or -1 when the pending data could not be
+ * written to the file (gpx_table_message explains the reason). Call it
+ * once per successful gpx_table_open, also for a table that failed to
+ * open. */
+int gpx_table_close(gpx_table *t);
 
 void gpx_libversion(int *major, int *minor, int *patch);
 #endif
