@@ -48,6 +48,12 @@ var (
 	// ErrCloseFlush is returned by Close when a pending record could not be
 	// written to the file at close time.
 	ErrCloseFlush = errors.New("the pending record could not be written to the file at close")
+
+	// ErrAlphaNUL is returned by ReadRecord when an Alpha field holds a NUL
+	// byte before the end of the field with data after it: a NUL embedded
+	// in the value by a foreign writer. Returning the prefix would silently
+	// drop data, so the field is reported as undecodable.
+	ErrAlphaNUL = errors.New("alpha field contains an embedded NUL byte; the value after it cannot be recovered")
 )
 
 // pxMu serializes every pxlib call and the process-wide PX_boot/PX_shutdown

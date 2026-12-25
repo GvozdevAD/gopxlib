@@ -32,15 +32,25 @@ type Value struct {
 
 // FieldDecodeError describes a rejected column by position. Its name must
 // come from the table's decoded schema, which lives in the public package.
+// Err carries the distinguishable cause for errors.Is when one applies;
+// a nil Err keeps the plain "cannot decode" text.
 type FieldDecodeError struct {
 	Column int
 	Kind   Kind
 	Size   int
+	Err    error
 }
 
 func (e *FieldDecodeError) Error() string {
-	return fmt.Sprintf("cannot decode %s field of width %d bytes", e.Kind, e.Size)
+	base := fmt.Sprintf("cannot decode %s field of width %d bytes", e.Kind, e.Size)
+	if e.Err == nil {
+		return base
+	}
+	return base + ": " + e.Err.Error()
 }
+
+// Unwrap exposes the distinguishable cause for errors.Is.
+func (e *FieldDecodeError) Unwrap() error { return e.Err }
 
 // ReadRecord decodes record index into Go-owned values in on-disk field
 // order. The index must already be checked against Count; pxlib repeats the
@@ -144,14 +154,23 @@ func (t *Table) ReadRecord(index int) (out []Value, err error) {
 			}
 		case KindAlpha:
 			var s *C.char
-			if C.gpx_field_alpha(t.c, buf, i, &s) != 0 {
+			rc := C.gpx_field_alpha(t.c, buf, i, &s)
+			if rc == C.GPX_ERR_ALPHA_NUL {
+				// A NUL embedded in the value by a foreign writer: report
+				// it with a distinguishable sentinel instead of silently
+				// truncating at the first NUL.
+				return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: int(f.size), Err: ErrAlphaNUL}
+			}
+			if rc != 0 {
 				return nil, &FieldDecodeError{Column: int(i), Kind: kind, Size: int(f.size)}
 			}
 			if s == nil {
 				out = append(out, Value{Name: name, Kind: kind, IsNull: true})
 			} else {
-				// Paradox pads Alpha fields with NUL bytes; GoString stops at
-				// the first NUL, so significant spaces are preserved as stored.
+				// Paradox pads Alpha fields with NUL bytes; the C side verified
+				// the first NUL is padding (or absent), so GoString stops
+				// exactly at the end of the value and significant spaces are
+				// preserved as stored.
 				out = append(out, Value{Name: name, Kind: kind, Alpha: C.GoString(s)})
 				C.gpx_alpha_free(t.c, s)
 			}

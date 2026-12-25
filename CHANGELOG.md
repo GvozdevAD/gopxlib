@@ -45,7 +45,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
-- `Table.Insert` now returns an error when the inserted record cannot be
+- `Read` no longer silently truncates an Alpha value at an embedded NUL
+  byte: a NUL that is followed by data within the field width (written by
+  a foreign application) is reported with an error satisfying `errors.Is`
+  for `ErrAlphaNUL` instead of being read shorter; NUL padding and
+  full-width values without a NUL are read exactly as before. The
+  read/write asymmetry is now documented on `Row.Get`: gopxlib never
+  writes such a value, `Insert` rejects NUL bytes in Alpha.- `Table.Insert` now returns an error when the inserted record cannot be
   confirmed on disk (file flush or size check fails) instead of reporting
   success; the record stays pending in the table until `Close`.
 - `Table.Insert` reports a failed flush or size check with an error that

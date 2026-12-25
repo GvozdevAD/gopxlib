@@ -57,4 +57,13 @@ var (
 	// byte that the selected code page does not map. Reopen the table with
 	// WithEncoding or WithFieldNameEncoding to choose the code page.
 	ErrUndecodable = errors.New("byte is not mapped by the selected code page")
+
+	// ErrAlphaNUL is returned by Read when an Alpha field holds a NUL byte
+	// before the end of the field with data after it: a NUL embedded in the
+	// value by a foreign writer. The value after the NUL cannot be recovered
+	// without guessing, so the field is reported instead of being silently
+	// truncated. NUL padding after a value and a full-width field without a
+	// NUL are valid and read exactly as stored. gopxlib never writes such a
+	// value: Insert rejects NUL bytes in Alpha.
+	ErrAlphaNUL = native.ErrAlphaNUL
 )

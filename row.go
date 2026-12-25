@@ -27,7 +27,14 @@ type rowValue struct {
 // returns (nil, false). A Long or AutoInc field returns an int32, a Short
 // field returns an int16, a Number field returns a float64, a Logical field
 // returns a bool, and an Alpha field returns the stored string: significant
-// spaces are preserved and only the NUL padding is dropped.
+// spaces are preserved and the NUL padding at the end of the field is
+// dropped. A field filled to its full width without a NUL is a valid value
+// and returns all of its bytes. An Alpha field whose first NUL is followed
+// by a non-NUL byte within the field width (a NUL embedded in the value by
+// a foreign writer) cannot be returned without losing data: Read reports
+// it with an error satisfying errors.Is for ErrAlphaNUL instead of
+// truncating silently. gopxlib never writes such a value; Insert rejects
+// NUL bytes in Alpha.
 //
 // A Currency field returns a float64 that preserves the stored IEEE-754
 // double; a BCD field returns a decimal string with exactly Field.Scale

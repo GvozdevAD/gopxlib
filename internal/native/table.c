@@ -530,6 +530,30 @@ int gpx_field_alpha(const gpx_table *t, const char *buf, int fieldno, char **val
     *value = NULL;
     if (r < 0)
         return -1;
+    // NUL padding is NULs. A non-NUL byte after the first NUL means a
+    // foreign writer embedded a NUL inside the value; returning the
+    // prefix would silently drop data, so report it. Scan the raw record
+    // bytes, not the pxlib copy: pxlib builds with iconv/recode stop at
+    // the first NUL themselves, and the raw bytes are identical in every
+    // link mode. A full-width field without a NUL is a valid value.
+    gpx_table *tt = (gpx_table *)t; // the const in the prototype decorates the API only
+    {
+        const char *d = buf + off;
+        for (int p = 0; p < len; p++) {
+            if (d[p] != '\0')
+                continue;
+            for (int q = p + 1; q < len; q++) {
+                if (d[q] != '\0') {
+                    tt->doc->free(tt->doc, v);
+                    snprintf(tt->message, sizeof tt->message,
+                             "alpha field %d holds a NUL at byte %d with data after it; the value after the NUL cannot be recovered",
+                             fieldno, p);
+                    return GPX_ERR_ALPHA_NUL;
+                }
+            }
+            break; // NUL padding from the first NUL on: the value is [0, p)
+        }
+    }
     *value = v;
     return 0;
 }

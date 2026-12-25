@@ -245,6 +245,9 @@ func (t *Table) Count() (int, error) {
 //   - fs.ErrNotExist means an external value needs a missing MB file.
 //   - ErrUnsupported indicates an unsupported field type or MB layout.
 //   - ErrUndecodable means a text value contains an unmapped byte.
+//   - ErrAlphaNUL means an Alpha value holds a NUL byte followed by data
+//     within the field width (embedded by a foreign writer); it is
+//     reported instead of being silently truncated.
 //   - ErrClosed means the table has been closed.
 func (t *Table) Read(index int) (Row, error) {
 	if t == nil || t.t == nil {

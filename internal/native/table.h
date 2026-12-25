@@ -21,6 +21,11 @@ typedef struct gpx_field {
 #define GPX_ERR_TRUNCATED 4
 #define GPX_ERR_ENCRYPTED_BLOB 5
 #define GPX_ERR_NOT_WRITABLE 6
+// Returned by gpx_field_alpha when the field holds a NUL byte before the
+// end of the field and a non-NUL byte after it: a NUL embedded in the
+// value by a foreign writer. *value stays NULL and nothing is allocated;
+// gpx_table_message explains the reason.
+#define GPX_ERR_ALPHA_NUL 7
 
 // Returned by gpx_table_insert when pxlib accepted the record but the file
 // could not be flushed or sized, or when pxlib reported an error during
@@ -113,7 +118,10 @@ void gpx_record_free(char *buf);
  * caller's buffer. The field must be at least 10 bytes wide; the Go side
  * interprets the descriptor. Encrypted tables return GPX_ERR_ENCRYPTED_BLOB.
  * gpx_field_alpha: *value receives a heap copy without a length (free with
- * gpx_alpha_free), or NULL for a NULL field.
+ * gpx_alpha_free), or NULL for a NULL field. Returns GPX_ERR_ALPHA_NUL
+ * when the field holds a NUL before its end followed by a non-NUL byte
+ * (a NUL embedded in the value); in that case *value stays NULL, nothing
+ * is allocated, and gpx_table_message explains the reason.
  *
  * All return 0 on success and -1 when the field is missing, has another
  * type, or the record is too short. */
