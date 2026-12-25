@@ -64,11 +64,11 @@ func WithBlobFile(path string) Option {
 // must exist and be writable: a missing file fails with fs.ErrNotExist,
 // a file the OS denies with fs.ErrPermission.
 //
-// Only plain data tables with the verified field set (Alpha, Short, Long,
-// AutoInc, Logical, Number, Currency, BCD, Bytes, Date, Time, Timestamp)
-// can be opened with this option. Index files and tables containing BLOB,
-// Memo, OLE, Graphic or unknown fields fail with ErrUnsupported before
-// any file is touched. Reading works as usual.
+// WithWrite accepts only unprotected, unencrypted, non-indexed tables
+// with verified field widths and record size. Supported kinds are Alpha,
+// Short, Long, AutoInc, Logical, Number, Currency, BCD, Bytes, Date, Time
+// and Timestamp. Unsupported layouts and kinds return ErrUnsupported.
+// Reading works as usual.
 //
 // This release validates write input fully (see Insert, Update, Delete)
 // but the write itself is not implemented yet: a validated record is
@@ -76,12 +76,6 @@ func WithBlobFile(path string) Option {
 func WithWrite() Option {
 	return func(c *openConfig) { c.write = true }
 }
-
-// Paradox file type codes from pxlib's paradox.h.
-const (
-	fileTypeIndexDB    = 0 // .DB data table
-	fileTypeNonIndexDB = 2 // .DB data table without index
-)
 
 // Table is an open Paradox table. A Table is safe to share between
 // goroutines. Copying a Table value shares the same underlying resources;
@@ -121,8 +115,8 @@ type Table struct {
 //   - ErrUnknownEncoding when an option names an unsupported encoding;
 //   - ErrUndecodable when a field name contains a byte the selected code
 //     page does not map;
-//   - ErrUnsupported when WithWrite is used on an index file or a table
-//     with a field type outside the verified write set.
+//   - ErrUnsupported when WithWrite finds an unsupported table header,
+//     field kind, field width, decimal scale, or record size.
 func Open(path string, opts ...Option) (*Table, error) {
 	cfg := &openConfig{}
 	for i, opt := range opts {
@@ -198,19 +192,18 @@ func Open(path string, opts ...Option) (*Table, error) {
 	}
 
 	if cfg.write {
-		// Writing is limited to plain data tables with a verified field set.
-		// Reject everything else before any file is modified.
-		ft, err := nt.FileType()
+		remaining, err := nt.WriteRecordSize()
 		if err != nil {
 			return fail(err)
 		}
-		if ft != fileTypeIndexDB && ft != fileTypeNonIndexDB {
-			return fail(fmt.Errorf("file type %d is an index: %w", ft, ErrUnsupported))
-		}
 		for i, f := range fields {
-			if !writableKind(f.Kind) {
-				return fail(fmt.Errorf("field %q has type %s: %w", names[i], f.Kind, ErrUnsupported))
+			if !writableField(f.Kind, f.Size, f.Scale) || f.Size > remaining {
+				return fail(fmt.Errorf("field %q has unsupported layout (%s, size %d, scale %d): %w", names[i], f.Kind, f.Size, f.Scale, ErrUnsupported))
 			}
+			remaining -= f.Size
+		}
+		if remaining != 0 {
+			return fail(fmt.Errorf("field widths do not match record size: %w", ErrUnsupported))
 		}
 	}
 

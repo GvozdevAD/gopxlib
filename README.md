@@ -1,9 +1,8 @@
 # gopxlib
 
 Read Paradox `.db` files from Go. gopxlib uses [pxlib](https://pxlib.sourceforge.net/)
-0.6.10 through cgo and opens tables read-only. The write interface
-(`WithWrite`, `Insert`, `Update`, `Delete`) is present in this release
-but validates input only; see [Writing](#writing-validation-only).
+0.6.10 through cgo and opens tables read-only by default. The development
+branch also supports [write validation](#writing-validation-only).
 
 | Paradox field | Go value |
 | --- | --- |
@@ -59,17 +58,20 @@ The `.mb` file is opened lazily, shared by a copied `Table`, and closed by
 ## Writing (validation only)
 
 `WithWrite` opens the table for writing and enables the write interface.
-This release validates the input fully but does not write yet: `Insert`,
-`Update`, and `Delete` return `ErrUnsupported` for a fully valid request,
-and the table file is byte-identical to before the call.
+This development version validates requests. For valid inputs, `Insert`,
+`Update` and `Delete` return `ErrUnsupported` and leave the file unchanged.
+Actual writes are planned for later stages.
 
 - A table opened without `WithWrite` returns `ErrReadOnly` from all
   three operations.
-- `WithWrite` accepts only plain data tables with the verified field set
+- `WithWrite` accepts only unprotected, unencrypted, non-indexed DB tables
+  (file type 2, no primary key) with the verified field set
   (Alpha, Short, Long, AutoInc, Logical, Number, Currency, BCD, Bytes,
   Date, Time, Timestamp). Index files and tables with BLOB, Memo or
   unknown fields fail `Open` with `ErrUnsupported`. A file the OS denies
-  for writing fails with `fs.ErrPermission`.
+  for writing fails with `fs.ErrPermission`. Unsupported widths, scales
+  and record sizes fail with `ErrUnsupported`. After `Close`, all three
+  methods return `ErrClosed`, including on read-only copies.
 - `Insert(values...)` takes exactly one value per field in on-disk order;
   `nil` means NULL. Omitting or adding values is an error — there are no
   hidden defaults.
@@ -79,13 +81,17 @@ and the table file is byte-identical to before the call.
 - `Delete(index)` validates the index against `Count`.
 
 Values are strictly typed to the field kind, the same types `Row.Get`
-returns. Alpha text is length-checked after encoding with the data codec;
-a rune the code page cannot map fails with `ErrUndecodable`. BCD strings
+returns. The values -32768 (Short) and -2147483648 (Long and AutoInc)
+encode NULL and fail validation. Alpha rejects empty strings and embedded
+NUL bytes. Its width is checked after encoding with the data codec.
+A rune the code page cannot map fails with `ErrUndecodable`. BCD strings
 must be plain decimals with exactly `Field.Scale` fractional digits and
-at most 32 digits total. Numbers must be finite. Date and Timestamp
-values must be UTC with millisecond precision inside 0001-01-01 through
-9999-12-31, Time must be whole milliseconds from midnight, and Bytes
-slices must be exactly `Field.Size` bytes long. Failures wrap
+at most 32 stored digits. At scale 32 the leading zero before the point
+is implicit. At scale 0 omit the point. Numbers must be finite. Date
+and Timestamp require `time.UTC` and years 1 through 9999. Date requires
+midnight and Timestamp requires whole milliseconds. Time must be whole
+milliseconds from midnight. Bytes fields require exactly `Field.Size` bytes.
+Failures wrap
 `ErrInvalidValue` (or `ErrUndecodable`).
 
 ## Quick start

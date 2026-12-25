@@ -38,9 +38,9 @@ long gpx_table_num_records(const gpx_table *t);
  * or 0 when the table has no usable header value. */
 int gpx_table_codepage(const gpx_table *t);
 
-/* Returns px_filetype from the Paradox header (paradox.h file type codes),
- * or -1 when the table has no header. */
-int gpx_table_filetype(const gpx_table *t);
+/* Returns the record size for a supported write header, zero for an
+ * unsupported header and -1 for a missing document. */
+int gpx_table_write_recordsize(const gpx_table *t);
 
 /* Copies the field metadata into a freshly allocated gpx_field array and
  * stores it in *out. Returns the field count (>= 0) or -1 on failure.

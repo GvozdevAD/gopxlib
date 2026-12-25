@@ -7,17 +7,33 @@ import (
 	"time"
 )
 
-// writableKind reports whether the field type is in the verified write set
-// of this release. BLOB, Memo, formatted memo, OLE, Graphic and unknown
-// types stay read-only.
-func writableKind(k Kind) bool {
+// writableField checks the on-disk layout before the first write request.
+func writableField(k Kind, size, scale int) bool {
 	switch k {
-	case KindAlpha, KindShort, KindLong, KindAutoInc, KindLogical,
-		KindNumber, KindCurrency, KindBCD, KindBytes,
-		KindDate, KindTime, KindTimestamp:
-		return true
+	case KindAlpha, KindBytes:
+		return size > 0
+	case KindShort:
+		return size == 2
+	case KindLong, KindAutoInc, KindDate, KindTime:
+		return size == 4
+	case KindLogical:
+		return size == 1
+	case KindNumber, KindCurrency, KindTimestamp:
+		return size == 8
+	case KindBCD:
+		return size == 17 && scale >= 0 && scale <= 32
 	}
 	return false
+}
+
+func (t *Table) checkWriteAccess() error {
+	if t == nil || t.t == nil || t.t.Closed() {
+		return ErrClosed
+	}
+	if !t.write {
+		return ErrReadOnly
+	}
+	return nil
 }
 
 // writeNotImplemented marks the S10 boundary: the input is fully validated,
@@ -35,8 +51,10 @@ func writeNotImplemented(op string) error {
 // a time.Time at midnight UTC for Date, a time.Duration of whole
 // milliseconds in [0, 86_399_999] for Time, a time.Time in UTC with
 // millisecond precision for Timestamp, a decimal string with exactly
-// Field.Scale fractional digits (at most 32 digits total) for BCD, and a
-// []byte of exactly Field.Size for Bytes.
+// Field.Scale fractional digits (at most 32 stored digits) for BCD, and a
+// []byte of exactly Field.Size for Bytes. Alpha must be nonempty and
+// contain no NUL bytes. The most negative int16 and int32 encode NULL
+// and are rejected. Date and Timestamp require time.UTC.
 //
 // Insert returns (the record number, an error). In this release the record
 // number is always -1. A record that does not fit is rejected with
@@ -45,11 +63,8 @@ func writeNotImplemented(op string) error {
 // because the write itself is not implemented yet. The table file is left
 // unchanged in every case.
 func (t *Table) Insert(values ...any) (int, error) {
-	if t == nil || t.t == nil {
-		return -1, ErrClosed
-	}
-	if !t.write {
-		return -1, fmt.Errorf("insert: %w", ErrReadOnly)
+	if err := t.checkWriteAccess(); err != nil {
+		return -1, fmt.Errorf("insert: %w", err)
 	}
 	fields, err := t.Fields()
 	if err != nil {
@@ -82,11 +97,8 @@ func (t *Table) Insert(values ...any) (int, error) {
 // change set is reported with ErrUnsupported and the table file is left
 // unchanged.
 func (t *Table) Update(index int, changes map[string]any) error {
-	if t == nil || t.t == nil {
-		return ErrClosed
-	}
-	if !t.write {
-		return fmt.Errorf("update record %d: %w", index, ErrReadOnly)
+	if err := t.checkWriteAccess(); err != nil {
+		return fmt.Errorf("update record %d: %w", index, err)
 	}
 	count, err := t.Count()
 	if err != nil {
@@ -127,11 +139,8 @@ func (t *Table) Update(index int, changes map[string]any) error {
 // not implemented yet: a valid index is reported with ErrUnsupported and
 // the table file is left unchanged.
 func (t *Table) Delete(index int) error {
-	if t == nil || t.t == nil {
-		return ErrClosed
-	}
-	if !t.write {
-		return fmt.Errorf("delete record %d: %w", index, ErrReadOnly)
+	if err := t.checkWriteAccess(); err != nil {
+		return fmt.Errorf("delete record %d: %w", index, err)
 	}
 	count, err := t.Count()
 	if err != nil {
@@ -152,6 +161,9 @@ func (t *Table) checkWriteValue(f Field, value any) error {
 		if !ok {
 			return fmt.Errorf("got %T, want string: %w", value, ErrInvalidValue)
 		}
+		if s == "" || strings.IndexByte(s, 0) >= 0 {
+			return fmt.Errorf("text must be nonempty and contain no NUL bytes: %w", ErrInvalidValue)
+		}
 		b, err := t.data.encode(s)
 		if err != nil {
 			return err
@@ -161,13 +173,21 @@ func (t *Table) checkWriteValue(f Field, value any) error {
 		}
 		return nil
 	case KindShort:
-		if _, ok := value.(int16); !ok {
+		n, ok := value.(int16)
+		if !ok {
 			return fmt.Errorf("got %T, want int16: %w", value, ErrInvalidValue)
+		}
+		if n == math.MinInt16 {
+			return fmt.Errorf("integer encodes NULL: %w", ErrInvalidValue)
 		}
 		return nil
 	case KindLong, KindAutoInc:
-		if _, ok := value.(int32); !ok {
+		n, ok := value.(int32)
+		if !ok {
 			return fmt.Errorf("got %T, want int32: %w", value, ErrInvalidValue)
+		}
+		if n == math.MinInt32 {
+			return fmt.Errorf("integer encodes NULL: %w", ErrInvalidValue)
 		}
 		return nil
 	case KindLogical:
@@ -189,7 +209,7 @@ func (t *Table) checkWriteValue(f Field, value any) error {
 		if !ok {
 			return fmt.Errorf("got %T, want time.Time: %w", value, ErrInvalidValue)
 		}
-		if !d.Equal(time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)) {
+		if d.Location() != time.UTC || d.Hour() != 0 || d.Minute() != 0 || d.Second() != 0 || d.Nanosecond() != 0 {
 			return fmt.Errorf("date must be midnight UTC: %w", ErrInvalidValue)
 		}
 		if d.Before(writeMinDay) || d.After(writeMaxDay) {
@@ -201,7 +221,7 @@ func (t *Table) checkWriteValue(f Field, value any) error {
 		if !ok {
 			return fmt.Errorf("got %T, want time.Duration: %w", value, ErrInvalidValue)
 		}
-		if d < 0 || d%time.Millisecond != 0 || d > maxTimeMillis {
+		if d < 0 || d%time.Millisecond != 0 || d > maxTimeOfDay {
 			return fmt.Errorf("time must be whole milliseconds in [0, 86_399_999]: %w", ErrInvalidValue)
 		}
 		return nil
@@ -209,6 +229,9 @@ func (t *Table) checkWriteValue(f Field, value any) error {
 		d, ok := value.(time.Time)
 		if !ok {
 			return fmt.Errorf("got %T, want time.Time: %w", value, ErrInvalidValue)
+		}
+		if d.Location() != time.UTC {
+			return fmt.Errorf("timestamp must use UTC: %w", ErrInvalidValue)
 		}
 		if d.Before(writeMinDay) || d.After(writeMaxStamp) {
 			return fmt.Errorf("timestamp is outside the supported range: %w", ErrInvalidValue)
@@ -248,35 +271,33 @@ var (
 	writeMinDay   = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
 	writeMaxDay   = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 	writeMaxStamp = time.Date(9999, 12, 31, 23, 59, 59, 999_000_000, time.UTC)
-	maxTimeMillis = 86_399_999 * time.Millisecond
+	maxTimeOfDay  = 86_399_999 * time.Millisecond
 )
 
 // checkBCDString validates a decimal string for a BCD field: an optional
 // leading '-', decimal digits, and exactly scale digits after one decimal
-// point. At most 32 digits total: that is the Paradox BCD capacity.
+// point. Paradox stores at most 32 digits.
 func checkBCDString(s string, scale int) error {
 	if scale < 0 || scale > 32 {
 		return fmt.Errorf("field scale %d is outside 0..32: %w", scale, ErrInvalidValue)
 	}
-	body := s
-	if strings.HasPrefix(body, "-") {
-		body = body[1:]
-	}
+	body := strings.TrimPrefix(s, "-")
 	if body == "" {
 		return fmt.Errorf("empty BCD value: %w", ErrInvalidValue)
 	}
-	intPart, fracPart := body, ""
-	if dot := strings.IndexByte(body, '.'); dot >= 0 {
-		intPart, fracPart = body[:dot], body[dot+1:]
-		if strings.IndexByte(fracPart, '.') >= 0 {
-			return fmt.Errorf("more than one decimal point: %w", ErrInvalidValue)
-		}
+	intPart, fracPart, dot := strings.Cut(body, ".")
+	if dot && scale == 0 {
+		return fmt.Errorf("scale-zero BCD must be an integer: %w", ErrInvalidValue)
 	}
 	if intPart == "" || !allDigits(intPart) || !allDigits(fracPart) {
 		return fmt.Errorf("value is not a plain decimal number: %w", ErrInvalidValue)
 	}
 	if len(fracPart) != scale {
 		return fmt.Errorf("has %d fractional digits, field scale is %d: %w", len(fracPart), scale, ErrInvalidValue)
+	}
+	// At scale 32, decodeBCD supplies the required zero before the point.
+	if scale == 32 && intPart == "0" {
+		return nil
 	}
 	if total := len(intPart) + len(fracPart); total > 32 {
 		return fmt.Errorf("has %d digits, BCD holds 32: %w", total, ErrInvalidValue)

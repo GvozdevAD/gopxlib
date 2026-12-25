@@ -123,13 +123,23 @@ func (t *Table) CodePage() (int, error) {
 	return int(n), nil
 }
 
-// FileType returns the Paradox file type code (px_filetype; see paradox.h).
-func (t *Table) FileType() (int, error) {
-	n, err := t.query("read file type", func() C.long { return C.long(C.gpx_table_filetype(t.c)) })
+// WriteRecordSize rejects headers outside the supported write subset.
+func (t *Table) WriteRecordSize() (int, error) {
+	n, err := t.query("check write header", func() C.long { return C.long(C.gpx_table_write_recordsize(t.c)) })
 	if err != nil {
 		return 0, err
 	}
+	if n == 0 {
+		return 0, fmt.Errorf("unsupported header for writing: %w", ErrUnsupported)
+	}
 	return int(n), nil
+}
+
+// Closed reports whether the shared handle was closed.
+func (t *Table) Closed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.closed
 }
 
 // query runs one pxlib query and applies the Go error contract.

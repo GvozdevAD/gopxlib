@@ -190,10 +190,15 @@ int gpx_table_codepage(const gpx_table *t) {
     return (int)t->doc->px_head->px_doscodepage;
 }
 
-int gpx_table_filetype(const gpx_table *t) {
+int gpx_table_write_recordsize(const gpx_table *t) {
     if (!t || !t->doc || !t->doc->px_head)
         return -1;
-    return (int)t->doc->px_head->px_filetype;
+    const pxhead_t *h = t->doc->px_head;
+    if (h->px_filetype != pxfFileTypNonIndexDB || h->px_primarykeyfields != 0 ||
+        h->px_writeprotected || h->px_encryption != 0 || h->px_numfields <= 0 ||
+        h->px_recordsize <= 0)
+        return 0;
+    return h->px_recordsize;
 }
 
 int gpx_table_fields(const gpx_table *t, gpx_field **out) {
