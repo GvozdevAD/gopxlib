@@ -1,0 +1,388 @@
+package gopxlib_test
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/GvozdevAD/gopxlib"
+)
+
+// Insert performs a real write through PX_insert_record. The record
+// number comes from pxlib; tests must use the returned number, not
+// Count()-1, because pxlib may reuse a free position.
+
+func TestInsertAppendsAndReadsBack(t *testing.T) {
+	tbl, p := openWriteCopy(t, "people.db")
+	n, err := tbl.Insert(int32(14), "Dana")
+	if err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if n != 3 {
+		t.Fatalf("record number: got %d, want 3 (previous count)", n)
+	}
+	count, err := tbl.Count()
+	if err != nil || count != 4 {
+		t.Fatalf("count: got %d, %v; want 4", count, err)
+	}
+	row, err := tbl.Read(n)
+	if err != nil {
+		t.Fatalf("read inserted record: %v", err)
+	}
+	id, _ := row.Get("ID")
+	name, _ := row.Get("NAME")
+	if id != int32(14) || name != "Dana" {
+		t.Fatalf("record %d: got (%v, %v), want (14, Dana)", n, id, name)
+	}
+	// The pre-existing records are untouched.
+	row0, err := tbl.Read(0)
+	if err != nil {
+		t.Fatalf("read record 0: %v", err)
+	}
+	if id, _ := row0.Get("ID"); id != int32(13) {
+		t.Fatalf("record 0 ID: got %v, want 13", id)
+	}
+	// The write survives Close and a fresh read-only open.
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	ro, err := gopxlib.Open(p)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer ro.Close()
+	if count, err := ro.Count(); err != nil || count != 4 {
+		t.Fatalf("reopened count: got %d, %v; want 4", count, err)
+	}
+	row, err = ro.Read(3)
+	if err != nil {
+		t.Fatalf("reopened read: %v", err)
+	}
+	if id, _ := row.Get("ID"); id != int32(14) {
+		t.Fatalf("reopened record 3 ID: got %v, want 14", id)
+	}
+}
+
+func TestInsertIntoEmptyTable(t *testing.T) {
+	tbl, _ := openWriteCopy(t, "empty.db")
+	n, err := tbl.Insert(int32(1))
+	if err != nil {
+		t.Fatalf("insert into empty table: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("record number: got %d, want 0 for the first record", n)
+	}
+	count, err := tbl.Count()
+	if err != nil || count != 1 {
+		t.Fatalf("count: got %d, %v; want 1", count, err)
+	}
+	row, err := tbl.Read(0)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if id, _ := row.Get("ID"); id != int32(1) {
+		t.Fatalf("ID: got %v, want 1", id)
+	}
+}
+
+// The 2048-byte data blocks of people.db hold 102 records each; 200
+// inserts over the existing 3 cross the block boundary and force pxlib to
+// append a data block. Every inserted record must be readable both through
+// the open table and after a reopen, and the record number pxlib returns
+// must point at the inserted record.
+func TestInsertCrossesBlockBoundary(t *testing.T) {
+	tbl, p := openWriteCopy(t, "people.db")
+	// The fixture ids (13, 87, 50) must not collide with the inserted
+	// ids, so the inserted range starts above them.
+	base := int32(1000)
+	want := 200
+	for i := 0; i < want; i++ {
+		id := base + int32(i)
+		n, err := tbl.Insert(id, fmt.Sprintf("rec%03d", i))
+		if err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+		if n < 0 || n > i+3 {
+			t.Fatalf("insert %d: record number %d is outside [0, %d]", i, n, i+3)
+		}
+		row, err := tbl.Read(n)
+		if err != nil {
+			t.Fatalf("read back insert %d at %d: %v", i, n, err)
+		}
+		idv, _ := row.Get("ID")
+		name, _ := row.Get("NAME")
+		if idv != id || name != fmt.Sprintf("rec%03d", i) {
+			t.Fatalf("insert %d at %d: got (%v, %v), want (%d, rec%03d)", i, n, idv, name, id, i)
+		}
+	}
+	count, err := tbl.Count()
+	if err != nil || count != 3+want {
+		t.Fatalf("count: got %d, %v; want %d", count, err, 3+want)
+	}
+	// Spot-check across both blocks.
+	for _, pos := range []int{0, 101, 102, count - 1} {
+		row, err := tbl.Read(pos)
+		if err != nil {
+			t.Fatalf("read %d: %v", pos, err)
+		}
+		id, _ := row.Get("ID")
+		if pos == 0 {
+			if id != int32(13) {
+				t.Fatalf("record 0: got %v, want 13", id)
+			}
+		} else if id, _ := row.Get("ID"); id.(int32) < 0 {
+			t.Fatalf("record %d: got %v, want a non-negative insert id", pos, id)
+		}
+	}
+	// Reopen and read every record back.
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	ro, err := gopxlib.Open(p)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer ro.Close()
+	if count, err := ro.Count(); err != nil || count != 3+want {
+		t.Fatalf("reopened count: got %d, %v; want %d", count, err, 3+want)
+	}
+	seen := make(map[int32]int, count)
+	for i := 0; i < count; i++ {
+		row, err := ro.Read(i)
+		if err != nil {
+			t.Fatalf("reopened read %d: %v", i, err)
+		}
+		id, _ := row.Get("ID")
+		seen[id.(int32)]++
+	}
+	// The three fixture records plus the 200 inserted ids, no duplicates
+	// from the inserted set.
+	for _, wantID := range []int32{13, 87, 50} {
+		if seen[wantID] != 1 {
+			t.Fatalf("reopened: id %d appears %d times, want 1", wantID, seen[wantID])
+		}
+	}
+	for i := 0; i < want; i++ {
+		id := base + int32(i)
+		if seen[id] != 1 {
+			t.Fatalf("reopened: inserted id %d appears %d times, want 1", id, seen[id])
+		}
+	}
+}
+
+func TestInsertNullFieldsRoundTrip(t *testing.T) {
+	tbl, _ := openWriteCopy(t, "people.db")
+	n, err := tbl.Insert(nil, nil)
+	if err != nil {
+		t.Fatalf("all-NULL insert: %v", err)
+	}
+	row, err := tbl.Read(n)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	// NULL reads back as (nil, true); a missing field would be (nil, false).
+	if id, ok := row.Get("ID"); !ok || id != nil {
+		t.Fatalf("ID: got (%v, %v), want (nil, true) for NULL", id, ok)
+	}
+	if name, ok := row.Get("NAME"); !ok || name != nil {
+		t.Fatalf("NAME: got (%v, %v), want (nil, true) for NULL", name, ok)
+	}
+	// A NULL mixed with a stored value keeps its position.
+	n, err = tbl.Insert(int32(7), nil)
+	if err != nil {
+		t.Fatalf("mixed insert: %v", err)
+	}
+	row, err = tbl.Read(n)
+	if err != nil {
+		t.Fatalf("read mixed: %v", err)
+	}
+	if id, _ := row.Get("ID"); id != int32(7) {
+		t.Fatalf("mixed ID: got %v, want 7", id)
+	}
+	if name, ok := row.Get("NAME"); !ok || name != nil {
+		t.Fatalf("mixed NAME: got (%v, %v), want (nil, true) for NULL", name, ok)
+	}
+}
+
+// A patched copy of numbers.db: the last field (Number, 8 bytes) becomes a
+// Bytes field of the same width, so the write gate accepts it.
+func bytesFieldTable(t *testing.T) (*gopxlib.Table, string) {
+	t.Helper()
+	data := readFile(t, "testdata/numbers.db")
+	if data[0x80] != 0x06 {
+		t.Fatalf("numbers.db fixture changed: field 4 type = %#x, want 0x06", data[0x80])
+	}
+	data[0x80] = 0x18 // pxfBytes
+	p := filepath.Join(t.TempDir(), "bytes.db")
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tbl, err := gopxlib.Open(p, gopxlib.WithWrite())
+	if err != nil {
+		t.Fatalf("open bytes table with WithWrite: %v", err)
+	}
+	return tbl, p
+}
+
+func TestInsertBytesFieldRoundTrip(t *testing.T) {
+	tbl, _ := bytesFieldTable(t)
+	// Exact-width payload round-trips byte for byte.
+	payload := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	n, err := tbl.Insert(int16(1), int32(2), int32(3), true, payload)
+	if err != nil {
+		t.Fatalf("insert bytes: %v", err)
+	}
+	row, err := tbl.Read(n)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	got, ok := row.Get("N")
+	if !ok {
+		t.Fatal("N: missing field")
+	}
+	if !reflect.DeepEqual(got, payload) {
+		t.Fatalf("N: got %v, want %v", got, payload)
+	}
+	// An all-zero slice is a valid value, not a NULL.
+	zeros := make([]byte, 8)
+	n, err = tbl.Insert(int16(1), int32(2), int32(3), true, zeros)
+	if err != nil {
+		t.Fatalf("insert all-zero bytes: %v", err)
+	}
+	row, err = tbl.Read(n)
+	if err != nil {
+		t.Fatalf("read zeros: %v", err)
+	}
+	got, ok = row.Get("N")
+	if !ok {
+		t.Fatal("N: missing field")
+	}
+	if !reflect.DeepEqual(got, zeros) {
+		t.Fatalf("N: got %v, want an 8-byte zero slice", got)
+	}
+}
+
+func TestInsertRejectsBytesNull(t *testing.T) {
+	tbl, p := bytesFieldTable(t)
+	before, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = tbl.Insert(int16(1), int32(2), int32(3), true, nil)
+	expectErr(t, "nil Bytes", err, gopxlib.ErrInvalidValue)
+	assertUnchanged(t, p, before)
+	// A wrong-length payload is still rejected as before.
+	_, err = tbl.Insert(int16(1), int32(2), int32(3), true, []byte{1, 2, 3})
+	expectErr(t, "short Bytes", err, gopxlib.ErrInvalidValue)
+	assertUnchanged(t, p, before)
+}
+
+// A patched copy of numbers.db: the last field (Number, 8 bytes) becomes a
+// Currency field of the same width.
+func currencyFieldTable(t *testing.T) (*gopxlib.Table, string) {
+	t.Helper()
+	data := readFile(t, "testdata/numbers.db")
+	if data[0x80] != 0x06 {
+		t.Fatalf("numbers.db fixture changed: field 4 type = %#x, want 0x06", data[0x80])
+	}
+	data[0x80] = 0x05 // pxfCurrency
+	p := filepath.Join(t.TempDir(), "currency.db")
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tbl, err := gopxlib.Open(p, gopxlib.WithWrite())
+	if err != nil {
+		t.Fatalf("open currency table with WithWrite: %v", err)
+	}
+	return tbl, p
+}
+
+func TestInsertCurrencyFieldRoundTrip(t *testing.T) {
+	tbl, _ := currencyFieldTable(t)
+	n, err := tbl.Insert(int16(1), int32(2), int32(3), true, -1.5)
+	if err != nil {
+		t.Fatalf("insert currency: %v", err)
+	}
+	row, err := tbl.Read(n)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if got, _ := row.Get("N"); got != -1.5 {
+		t.Fatalf("N: got %v, want -1.5", got)
+	}
+}
+
+func TestInsertRejectsBCD(t *testing.T) {
+	tbl, p := openWriteCopy(t, "amounts.db")
+	before, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A fully valid BCD row is rejected: pxlib 0.6.10 would store the
+	// wrong scale.
+	_, err = tbl.Insert(int32(1), 0.25, []byte{1, 2, 3, 4, 5}, "12.3456", "0", []byte{0, 7})
+	expectErr(t, "valid BCD row", err, gopxlib.ErrUnsupported)
+	// A nil BCD is rejected by the same gate so the rule does not depend
+	// on the value; the Bytes fields carry valid payloads so the BCD field
+	// is the first rejection.
+	_, err = tbl.Insert(int32(1), nil, []byte{0, 0, 0, 0, 0}, nil, nil, []byte{0, 0})
+	expectErr(t, "nil BCD", err, gopxlib.ErrUnsupported)
+	assertUnchanged(t, p, before)
+}
+
+// A modification through one copy of the table must end a running
+// iteration with exactly one explicit error.
+func TestRowsStopsWhenTableModified(t *testing.T) {
+	tbl, _ := openWriteCopy(t, "people.db")
+	cp := *tbl
+	var rows int
+	var lastErr error
+	for _, err := range tbl.Rows() {
+		if err != nil {
+			lastErr = err
+			break
+		}
+		rows++
+		if rows == 1 {
+			if _, err := cp.Insert(int32(99), "Zed"); err != nil {
+				t.Fatalf("insert during iteration: %v", err)
+			}
+		}
+	}
+	if !errors.Is(lastErr, gopxlib.ErrTableModified) {
+		t.Fatalf("iteration error: got %v, want %v", lastErr, gopxlib.ErrTableModified)
+	}
+	if rows != 1 {
+		t.Fatalf("rows before the error: got %d, want 1", rows)
+	}
+	// The table itself is still usable afterwards.
+	if count, err := tbl.Count(); err != nil || count != 4 {
+		t.Fatalf("count after: got %d, %v; want 4", count, err)
+	}
+}
+
+// The generation counter must not trip a completed, unmodified iteration.
+func TestRowsUnmodifiedIteration(t *testing.T) {
+	tbl, _ := openWriteCopy(t, "people.db")
+	if _, err := tbl.Insert(int32(21), "Eva"); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	rows := 0
+	var lastErr error
+	for _, err := range tbl.Rows() {
+		if err != nil {
+			lastErr = err
+			break
+		}
+		rows++
+	}
+	if lastErr != nil {
+		t.Fatalf("unmodified iteration errored: %v", lastErr)
+	}
+	if rows != 4 {
+		t.Fatalf("rows: got %d, want 4", rows)
+	}
+}
