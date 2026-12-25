@@ -232,6 +232,25 @@ for _, f := range fields {
 }
 ```
 
+## Table metadata
+
+`Metadata()` returns a snapshot of the Paradox header without reading
+records. It reports the format in tenths (`FormatVersion`, 70 is Paradox
+7.0), the header `CodePage` independent of `WithEncoding`, the header
+`SortOrder` byte (0-255), a nonzero encryption marker (`Encrypted`), the
+raw `AutoIncCounter` (it does not predict the next identifier), the table
+name from the header, and the record and field counts. The snapshot stays
+available after `Close`.
+
+```go
+meta, err := tbl.Metadata()
+if err != nil {
+	return err
+}
+fmt.Println(meta.FormatVersion, meta.CodePage, meta.TableName,
+	meta.NumRecords, meta.NumFields, meta.AutoIncCounter, meta.Encrypted)
+```
+
 ## Text encoding
 
 gopxlib supports CP850, CP866, Windows-1251, and Windows-1252.
@@ -448,6 +467,8 @@ the path so you can inspect the result.
   `ErrUnsupported` on read.
 - Memo/BLOB: unencrypted tables with the 4 KiB MB layout of pxlib 0.6.10.
 - Encodings: CP850, CP866, Windows-1251, Windows-1252, plus ASCII fallback.
+- Header metadata: `Metadata()` exposes the fields above; the author,
+  file update time, and block-size fields of the header are not exposed.
 - The checked-in DB samples use the Paradox 7 file layout
   (`fileVersionID = 12`, `fileType = 2`). Compatibility with Paradox 5,
   indexed tables (type 0), and other layouts still needs independent samples.

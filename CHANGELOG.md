@@ -7,6 +7,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- `Table.Metadata` returns a snapshot of the Paradox header: format
+  version in tenths, code page, sort order byte, encryption marker, table
+  name, raw auto-increment counter, and record and field counts. The
+  snapshot stays available after `Close`.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

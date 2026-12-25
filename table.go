@@ -86,6 +86,9 @@ type Table struct {
 	// names is the decoded field names in on-disk order, resolved once in
 	// Open so that Read does not re-decode or re-check them per record.
 	names []string
+	// namesCodec decodes names (field names and the table name) with the
+	// code page selected for names in Open.
+	namesCodec codec
 	// data decodes Alpha values and Memo (MemoBLOB) text.
 	data codec
 	// blob reads external BLOB/Memo values. Shared behind a pointer so a
@@ -217,7 +220,7 @@ func Open(path string, opts ...Option) (*Table, error) {
 			break
 		}
 	}
-	return &Table{t: nt, names: names, data: data, blob: blobs, write: cfg.write}, nil
+	return &Table{t: nt, names: names, namesCodec: nameCodec, data: data, blob: blobs, write: cfg.write}, nil
 }
 
 // Count returns the number of records in the table.

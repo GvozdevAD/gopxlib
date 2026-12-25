@@ -42,6 +42,27 @@ int gpx_table_codepage(const gpx_table *t);
  * unsupported header and -1 for a missing document. */
 int gpx_table_write_recordsize(const gpx_table *t);
 
+/* A header snapshot owned by the caller. The tablename string is always
+ * allocated (possibly empty); release it with gpx_header_meta_free. */
+typedef struct gpx_header_meta {
+    int formatversion;     // File format in tenths, e.g. 70 or 35
+    int codepage;          // Header code page, 0 when absent
+    unsigned char sortorder;
+    int encrypted;         // 1 when the header has an encryption marker
+    int autoinc;           // Raw header counter
+    long numrecords;
+    int numfields;
+    char *tablename;       // Empty when the header has no name
+} gpx_header_meta;
+
+/* Copies the header snapshot into *out. Returns 0 on success and -1 when
+ * the table or its header is unavailable; on failure *out is left zeroed
+ * and nothing is allocated. */
+int gpx_table_header_meta(const gpx_table *t, gpx_header_meta *out);
+
+/* Releases the string owned by *h. A NULL pointer is a no-op. */
+void gpx_header_meta_free(gpx_header_meta *h);
+
 /* Copies the field metadata into a freshly allocated gpx_field array and
  * stores it in *out. Returns the field count (>= 0) or -1 on failure.
  * The array and all names belong to the caller: release them with

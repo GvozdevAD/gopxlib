@@ -11,6 +11,7 @@
 #include <paradox.h>
 #endif
 #include <stdint.h>
+#include <math.h>
 #ifdef _WIN32
 #include <io.h>
 #include <windows.h>
@@ -205,6 +206,45 @@ int gpx_table_write_recordsize(const gpx_table *t) {
         h->px_recordsize <= 0)
         return 0;
     return h->px_recordsize;
+}
+
+int gpx_table_header_meta(const gpx_table *t, gpx_header_meta *out) {
+    if (!out)
+        return -1;
+    memset(out, 0, sizeof *out);
+    if (!t || !t->doc || !t->doc->px_head)
+        return -1;
+    pxdoc_t *d = t->doc;
+    const pxhead_t *h = d->px_head;
+    float version = 0.0f;
+    if (PX_get_value(d, "fileversion", &version) != 0)
+        return -1;
+    // The tenths value (70, 35, ...) survives the float round trip exactly.
+    out->formatversion = (int)lroundf(version * 10.0f);
+    out->codepage = (int)h->px_doscodepage;
+    // Unsigned read: the header member is a signed char, and codes 128-255
+    // would otherwise follow the platform's char sign.
+    out->sortorder = (unsigned char)h->px_sortorder;
+    out->encrypted = h->px_encryption != 0;
+    // Read as an integer: a float read loses precision past 2^24.
+    out->autoinc = (int)h->px_autoinc;
+    out->numrecords = (long)PX_get_num_records(d);
+    out->numfields = PX_get_num_fields(d);
+    if (out->numrecords < 0 || out->numfields < 0)
+        return -1;
+    char *name = NULL;
+    if (PX_get_parameter(d, "tablename", &name) != 0)
+        return -1;
+    // The name pointer belongs to the document; copy it into the snapshot.
+    out->tablename = strdup(name ? name : "");
+    if (!out->tablename)
+        return -1;
+    return 0;
+}
+
+void gpx_header_meta_free(gpx_header_meta *h) {
+    if (h && h->tablename)
+        free(h->tablename);
 }
 
 int gpx_table_fields(const gpx_table *t, gpx_field **out) {

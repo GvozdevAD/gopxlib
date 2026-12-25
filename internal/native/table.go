@@ -143,6 +143,48 @@ func (t *Table) Closed() bool {
 	return t.closed
 }
 
+// HeaderMeta is a snapshot of the Paradox header, owned by Go and valid
+// after Close.
+type HeaderMeta struct {
+	FormatVersion int  // File format in tenths, e.g. 70 or 35.
+	CodePage      int  // Header code page, 0 when absent.
+	SortOrder     int  // Header sort order byte, 0-255.
+	Encrypted     bool // The header has an encryption marker.
+	AutoInc       int  // Raw header counter.
+	NumRecords    int
+	NumFields     int
+	TableName     string
+}
+
+// HeaderMeta returns a snapshot of the Paradox header values.
+func (t *Table) HeaderMeta() (HeaderMeta, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return HeaderMeta{}, fmt.Errorf("read header metadata: %w", ErrClosed)
+	}
+	pxMu.Lock()
+	var m C.gpx_header_meta
+	rc := C.gpx_table_header_meta(t.c, &m)
+	if rc == 0 {
+		name := C.GoString(m.tablename)
+		C.gpx_header_meta_free(&m)
+		pxMu.Unlock()
+		return HeaderMeta{
+			FormatVersion: int(m.formatversion),
+			CodePage:      int(m.codepage),
+			SortOrder:     int(m.sortorder),
+			Encrypted:     m.encrypted != 0,
+			AutoInc:       int(m.autoinc),
+			NumRecords:    int(m.numrecords),
+			NumFields:     int(m.numfields),
+			TableName:     name,
+		}, nil
+	}
+	pxMu.Unlock()
+	return HeaderMeta{}, errors.New("read header metadata: pxlib rejected the call")
+}
+
 // query runs one pxlib query and applies the Go error contract.
 func (t *Table) query(op string, call func() C.long) (C.long, error) {
 	t.mu.Lock()
