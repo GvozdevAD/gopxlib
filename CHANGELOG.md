@@ -56,6 +56,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `ErrCloseFlush`) when a pending record could not be written to the file
   at close time instead of reporting success; a second `Close` still
   returns `nil`.
+- `Table.Insert` no longer reports success when pxlib reports an error
+  during the insert (for example, a failed file-header write that
+  `PX_insert_record` ignores): the error satisfies `errors.Is` for
+  `ErrWriteFlush` and carries pxlib's reason; the record's data may stay
+  in pxlib's cache, but the file header is not rewritten at close.
 
 ## [0.1.0] - 2026-12-24
 

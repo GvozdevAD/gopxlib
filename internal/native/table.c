@@ -31,6 +31,7 @@ struct gpx_table {
     int64_t opened_size; // Size of this open file, not a second lookup by path.
     int status;   // GPX_OK once PX_open_fp succeeded.
     int open;     // 1 once open succeeded, so close releases the boot ref.
+    int pxerrors; // non-warning pxlib errors since the last write-call reset
     char message[512]; // PX_new3 handler context; lives until gpx_table_close.
 };
 
@@ -92,10 +93,18 @@ static const char *check_db_header(FILE *fp, int64_t file_size) {
     return NULL;
 }
 
+// pxlib reports failures only through the error handler: pxdoc keeps no
+// error state of its own (px_error, pxb_px_error.c). Record the first
+// non-warning message and count the events per write call. Warnings are
+// legitimate during a successful insert (pxb_paradox.c:2210) and must not
+// turn a good insert into a failure.
 static void capture(pxdoc_t *doc, int type, const char *msg, void *data) {
     (void)doc;
     gpx_table *t = (gpx_table *)data;
-    if (type != PX_Warning && !t->message[0])
+    if (type == PX_Warning)
+        return;
+    t->pxerrors++;
+    if (!t->message[0])
         snprintf(t->message, sizeof(t->message), "%s", msg);
 }
 
@@ -631,10 +640,16 @@ int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
     }
 
     // The message buffer keeps the first error of a table's life; clear it
-    // so a failure of this call reports its own reason. The const in the
-    // prototype decorates the API only; the handle is ours to mutate.
+    // so a failure of this call reports its own reason. The error counter
+    // is reset per call for the same reason. Every future bridge write
+    // call must do the same: reset the counter before the pxlib call and
+    // check it after it, because pxlib keeps no error state of its own
+    // and PX_insert_record ignores the result of put_px_head
+    // (pxb_paradox.c:2215). The const in the prototype decorates the API
+    // only; the handle is ours to mutate.
     gpx_table *tt = (gpx_table *)t;
     tt->message[0] = '\0';
+    tt->pxerrors = 0;
     int recno = PX_insert_record(doc, arr);
 
     for (int i = 0; i < numfields; i++)
@@ -642,6 +657,19 @@ int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
     doc->free(doc, arr);
 
     if (recno >= 0) {
+        // A failed file-header write (or any other pxlib failure) arrives
+        // here as recno >= 0 plus a recorded error. Report a persistence
+        // failure instead of a false success: the pxlib reason is in
+        // t->message, and neither the data block nor opened_size is
+        // refreshed. The record's data stays in the pxlib cache; pxlib
+        // does not rewrite the file header at close, so the record may
+        // not survive a reopen.
+        if (tt->pxerrors > 0) {
+            if (!tt->message[0])
+                snprintf(tt->message, sizeof tt->message,
+                         "pxlib reported an error during the insert");
+            return GPX_INSERT_NOT_PERSISTED;
+        }
         // pxlib keeps the last data block in a one-block memory cache and
         // reaches the file only through it: px_write is the only place that
         // marks the cache dirty (px_px_io.c), a block is loaded from the

@@ -70,7 +70,12 @@ func writeNotImplemented(op string) error {
 // before any file is modified. If the inserted record cannot be confirmed
 // on disk (file flush or size check fails), the call returns an error that
 // satisfies errors.Is for ErrWriteFlush and the record stays pending in
-// the table until Close writes it out.
+// the table until Close writes it out. The same applies when pxlib reports
+// an error during the insert, for example a failed file-header write
+// (PX_insert_record ignores the result of its put_px_head call): the error
+// carries pxlib's reason, the record's data may stay in pxlib's cache,
+// and pxlib does not rewrite the file header at close, so the record may
+// not be visible after a reopen.
 func (t *Table) Insert(values ...any) (int, error) {
 	if err := t.checkWriteAccess(); err != nil {
 		return -1, fmt.Errorf("insert: %w", err)

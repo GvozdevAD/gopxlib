@@ -23,8 +23,11 @@ typedef struct gpx_field {
 #define GPX_ERR_NOT_WRITABLE 6
 
 // Returned by gpx_table_insert when pxlib accepted the record but the file
-// could not be flushed or sized; the record stays pending in the pxlib
-// cache until gpx_table_close writes it out.
+// could not be flushed or sized, or when pxlib reported an error during
+// the insert (for example, the file-header write of put_px_head failed).
+// The record stays pending in the pxlib cache until gpx_table_close
+// writes it out; in the header-failure case pxlib does not rewrite the
+// file header at close, so the record may not survive a reopen.
 #define GPX_INSERT_NOT_PERSISTED (-2)
 
 // gpx_table_open allocates the table. It returns NULL only when memory is
@@ -157,9 +160,13 @@ void gpx_in_free(unsigned char *p);
  * rejected the record (gpx_table_message explains; gpx_table_status stays
  * GPX_OK). A return of GPX_INSERT_NOT_PERSISTED means the record was
  * inserted but persistence failed: the file could not be flushed or sized,
- * and the record stays pending in the pxlib cache until gpx_table_close.
- * The pxval_t array and all value copies are allocated and released by
- * this function. */
+ * or pxlib reported an error during the insert (for example, the file
+ * header write of put_px_head failed, which PX_insert_record ignores,
+ * pxb_paradox.c:2215); gpx_table_message explains the reason. The record
+ * stays pending in the pxlib cache until gpx_table_close; in the
+ * header-failure case the header on disk is not rewritten at close and
+ * the record may not survive a reopen. The pxval_t array and all value
+ * copies are allocated and released by this function. */
 int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n);
 
 /* gpx_table_close releases exactly the resources allocated for t and makes
