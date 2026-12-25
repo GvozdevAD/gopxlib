@@ -5,6 +5,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"github.com/GvozdevAD/gopxlib/internal/native"
 )
 
 // writableField checks the on-disk layout before the first write request.
@@ -36,32 +38,35 @@ func (t *Table) checkWriteAccess() error {
 	return nil
 }
 
-// writeNotImplemented marks the S10 boundary: the input is fully validated,
-// but no pxlib write call (PX_insert_record and friends) is made yet, so
-// the table file is guaranteed unchanged. The next stage replaces this
-// error with the real write.
+// writeNotImplemented marks the S12/S13 boundary: the input is fully
+// validated, but no pxlib write call (PX_update_record and friends) is
+// made yet, so the table file is guaranteed unchanged. The next stages
+// replace this error with the real write.
 func writeNotImplemented(op string) error {
 	return fmt.Errorf("%s: writing is not implemented in this release: %w", op, ErrUnsupported)
 }
 
-// Insert validates a full record for writing: one value per field in
-// on-disk order, where a nil value means NULL. The expected Go type per
-// field kind is: string for Alpha, int16 for Short, int32 for Long and
-// AutoInc, bool for Logical, a finite float64 for Number and Currency,
-// a time.Time at midnight UTC for Date, a time.Duration of whole
-// milliseconds in [0, 86_399_999] for Time, a time.Time in UTC with
-// millisecond precision for Timestamp, a decimal string with exactly
-// Field.Scale fractional digits (at most 32 stored digits) for BCD, and a
-// []byte of exactly Field.Size for Bytes. Alpha must be nonempty and
-// contain no NUL bytes. The most negative int16 and int32 encode NULL
-// and are rejected. Date and Timestamp require time.UTC.
+// Insert appends one record to the table: one value per field in on-disk
+// order, where a nil value means NULL. The expected Go type per field
+// kind is: string for Alpha, int16 for Short, int32 for Long and AutoInc,
+// bool for Logical, a finite float64 for Number and Currency, a time.Time
+// at midnight UTC for Date, a time.Duration of whole milliseconds in
+// [0, 86_399_999] for Time, a time.Time in UTC with millisecond precision
+// for Timestamp, and a []byte of exactly Field.Size for Bytes. Alpha must
+// be nonempty and contain no NUL bytes. The most negative int16 and int32
+// encode NULL and are rejected. Date and Timestamp require time.UTC.
 //
-// Insert returns (the record number, an error). In this release the record
-// number is always -1. A record that does not fit is rejected with
-// ErrInvalidValue (or ErrUndecodable for an unmapped text rune) before any
-// file is modified; a fully valid record is reported with ErrUnsupported
-// because the write itself is not implemented yet. The table file is left
-// unchanged in every case.
+// nil is rejected for AutoInc and Bytes: pxlib would store a generated
+// counter value in an AutoInc field, and an all-zero byte slice in a
+// Bytes field that reads back as a valid value, so the requested NULL
+// cannot be preserved. BCD fields are rejected for any value because
+// pxlib 0.6.10 writes them with a corrupted scale.
+//
+// Insert returns the record number pxlib assigned. It is not necessarily
+// the previous record count: pxlib may reuse a free position, so use the
+// returned number, not Count()-1. A record that does not fit is rejected
+// with ErrInvalidValue (or ErrUndecodable for an unmapped text rune)
+// before any file is modified.
 func (t *Table) Insert(values ...any) (int, error) {
 	if err := t.checkWriteAccess(); err != nil {
 		return -1, fmt.Errorf("insert: %w", err)
@@ -76,15 +81,176 @@ func (t *Table) Insert(values ...any) (int, error) {
 		return -1, fmt.Errorf("insert: got %d values, want %d (one per field in on-disk order): %w",
 			len(values), len(fields), ErrInvalidValue)
 	}
+	vals := make([]native.InsertValue, len(fields))
 	for i, v := range values {
-		if v == nil {
-			continue // NULL
-		}
-		if err := t.checkWriteValue(fields[i], v); err != nil {
+		in, err := t.encodeInsertValue(fields[i], v)
+		if err != nil {
 			return -1, fmt.Errorf("insert: field %q: %w", t.names[i], err)
 		}
+		vals[i] = in
 	}
-	return -1, writeNotImplemented("insert")
+	n, err := t.t.InsertRecord(vals)
+	if err != nil {
+		return -1, fmt.Errorf("insert: %w", err)
+	}
+	return n, nil
+}
+
+// encodeInsertValue validates one value (nil for NULL) against its field
+// and produces the encoded input for the C side. The returned error
+// carries no field name; the caller adds it.
+func (t *Table) encodeInsertValue(f Field, value any) (native.InsertValue, error) {
+	if f.Kind == KindBCD {
+		// pxlib 0.6.10 px_convert_data passes the field width (17) where
+		// PX_put_data_bcd expects the number of decimal digits, so the
+		// stored scale is always corrupted. Reject every BCD write; a
+		// malformed value is still reported as an invalid value first.
+		if value != nil {
+			s, ok := value.(string)
+			if !ok {
+				return native.InsertValue{}, fmt.Errorf("got %T, want string: %w", value, ErrInvalidValue)
+			}
+			if err := checkBCDString(s, f.Scale); err != nil {
+				return native.InsertValue{}, err
+			}
+		}
+		return native.InsertValue{}, fmt.Errorf("BCD write is not supported in this release: %w", ErrUnsupported)
+	}
+	if value == nil {
+		switch f.Kind {
+		case KindAutoInc:
+			// pxlib increments the header counter and stores the generated
+			// value; the requested NULL cannot be preserved.
+			return native.InsertValue{}, fmt.Errorf("nil would store a generated counter value in an AutoInc field: %w", ErrInvalidValue)
+		case KindBytes:
+			// pxlib leaves the field zero; it reads back as a valid all-zero
+			// byte slice, so the requested NULL cannot be preserved.
+			return native.InsertValue{}, fmt.Errorf("nil would store an all-zero value that reads back as a valid byte slice: %w", ErrInvalidValue)
+		}
+		return native.InsertValue{IsNull: true}, nil
+	}
+	switch f.Kind {
+	case KindAlpha:
+		s, ok := value.(string)
+		if !ok {
+			return native.InsertValue{}, fmt.Errorf("got %T, want string: %w", value, ErrInvalidValue)
+		}
+		if s == "" || strings.IndexByte(s, 0) >= 0 {
+			return native.InsertValue{}, fmt.Errorf("text must be nonempty and contain no NUL bytes: %w", ErrInvalidValue)
+		}
+		b, err := t.data.encode(s)
+		if err != nil {
+			return native.InsertValue{}, err
+		}
+		if len(b) > f.Size {
+			return native.InsertValue{}, fmt.Errorf("encoded string is %d bytes, field holds %d: %w", len(b), f.Size, ErrInvalidValue)
+		}
+		return native.InsertValue{Kind: native.ValueText, Text: b}, nil
+	case KindShort:
+		n, ok := value.(int16)
+		if !ok {
+			return native.InsertValue{}, fmt.Errorf("got %T, want int16: %w", value, ErrInvalidValue)
+		}
+		if n == math.MinInt16 {
+			return native.InsertValue{}, fmt.Errorf("integer encodes NULL: %w", ErrInvalidValue)
+		}
+		return native.InsertValue{Kind: native.ValueInt, Int: int64(n)}, nil
+	case KindLong, KindAutoInc:
+		n, ok := value.(int32)
+		if !ok {
+			return native.InsertValue{}, fmt.Errorf("got %T, want int32: %w", value, ErrInvalidValue)
+		}
+		if n == math.MinInt32 {
+			return native.InsertValue{}, fmt.Errorf("integer encodes NULL: %w", ErrInvalidValue)
+		}
+		return native.InsertValue{Kind: native.ValueInt, Int: int64(n)}, nil
+	case KindLogical:
+		b, ok := value.(bool)
+		if !ok {
+			return native.InsertValue{}, fmt.Errorf("got %T, want bool: %w", value, ErrInvalidValue)
+		}
+		if b {
+			return native.InsertValue{Kind: native.ValueInt, Int: 1}, nil
+		}
+		return native.InsertValue{Kind: native.ValueInt}, nil
+	case KindNumber, KindCurrency:
+		x, ok := value.(float64)
+		if !ok {
+			return native.InsertValue{}, fmt.Errorf("got %T, want float64: %w", value, ErrInvalidValue)
+		}
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return native.InsertValue{}, fmt.Errorf("value must be a finite number: %w", ErrInvalidValue)
+		}
+		return native.InsertValue{Kind: native.ValueDouble, Double: x}, nil
+	case KindDate:
+		d, ok := value.(time.Time)
+		if !ok {
+			return native.InsertValue{}, fmt.Errorf("got %T, want time.Time: %w", value, ErrInvalidValue)
+		}
+		if d.Location() != time.UTC || d.Hour() != 0 || d.Minute() != 0 || d.Second() != 0 || d.Nanosecond() != 0 {
+			return native.InsertValue{}, fmt.Errorf("date must be midnight UTC: %w", ErrInvalidValue)
+		}
+		if d.Before(writeMinDay) || d.After(writeMaxDay) {
+			return native.InsertValue{}, fmt.Errorf("date is outside 0001-01-01..9999-12-31: %w", ErrInvalidValue)
+		}
+		return native.InsertValue{Kind: native.ValueInt, Int: int64(daysSinceYear1(d))}, nil
+	case KindTime:
+		d, ok := value.(time.Duration)
+		if !ok {
+			return native.InsertValue{}, fmt.Errorf("got %T, want time.Duration: %w", value, ErrInvalidValue)
+		}
+		if d < 0 || d%time.Millisecond != 0 || d > maxTimeOfDay {
+			return native.InsertValue{}, fmt.Errorf("time must be whole milliseconds in [0, 86_399_999]: %w", ErrInvalidValue)
+		}
+		return native.InsertValue{Kind: native.ValueInt, Int: int64(d / time.Millisecond)}, nil
+	case KindTimestamp:
+		d, ok := value.(time.Time)
+		if !ok {
+			return native.InsertValue{}, fmt.Errorf("got %T, want time.Time: %w", value, ErrInvalidValue)
+		}
+		if d.Location() != time.UTC {
+			return native.InsertValue{}, fmt.Errorf("timestamp must use UTC: %w", ErrInvalidValue)
+		}
+		if d.Before(writeMinDay) || d.After(writeMaxStamp) {
+			return native.InsertValue{}, fmt.Errorf("timestamp is outside the supported range: %w", ErrInvalidValue)
+		}
+		if d.Nanosecond()%int(time.Millisecond) != 0 {
+			return native.InsertValue{}, fmt.Errorf("timestamp must be whole milliseconds: %w", ErrInvalidValue)
+		}
+		day := daysSinceYear1(d)
+		ms := int64(d.Sub(time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)) / time.Millisecond)
+		return native.InsertValue{Kind: native.ValueDouble, Double: float64(int64(day)*millisPerDay + ms)}, nil
+	case KindBytes:
+		b, ok := value.([]byte)
+		if !ok {
+			return native.InsertValue{}, fmt.Errorf("got %T, want []byte: %w", value, ErrInvalidValue)
+		}
+		if len(b) != f.Size {
+			return native.InsertValue{}, fmt.Errorf("got %d bytes, field holds %d: %w", len(b), f.Size, ErrInvalidValue)
+		}
+		return native.InsertValue{Kind: native.ValueBytes, Bytes: b}, nil
+	default:
+		// Unreachable: Open with WithWrite rejects other field kinds.
+		return native.InsertValue{}, fmt.Errorf("type %s cannot be written: %w", f.Kind, ErrUnsupported)
+	}
+}
+
+// daysSinceYear1 returns the one-based Paradox day number of a UTC date
+// (1 = 0001-01-01), the inverse of dayToDate. The count is computed from
+// the calendar seconds of the date: time.Time.Sub overflows int64
+// nanoseconds for dates more than about 292 years from the zero time
+// (year 1), and plain /86400 rounds toward zero, so pre-1970 times are
+// floored explicitly.
+const daysToUnixEpoch = 719162 // 0001-01-01 .. 1969-12-31, matches AddDate
+
+func daysSinceYear1(d time.Time) int32 {
+	secs := d.Unix()
+	days := secs / 86400
+	if secs < 0 && secs%86400 != 0 {
+		days--
+	}
+	number := days + daysToUnixEpoch
+	return int32(number) + 1
 }
 
 // Update validates the changes for record index: a map of field name to

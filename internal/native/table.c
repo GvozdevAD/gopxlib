@@ -10,6 +10,10 @@
 // External pxlib: the prepared public header is on the include path.
 #include <paradox.h>
 #endif
+
+// px_flush is pxlib internal (px_io.h is not part of the prepared public
+// include set); pxlib writes the cached data block to the stream.
+int px_flush(pxdoc_t *p, pxstream_t *dummy);
 #include <stdint.h>
 #include <math.h>
 #ifdef _WIN32
@@ -527,6 +531,120 @@ void gpx_alpha_free(const gpx_table *t, char *v) {
     if (t && t->doc && v) {
         t->doc->free(t->doc, v);
     }
+}
+
+int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
+    if (!t || !t->doc || !t->doc->px_head || !vals || n <= 0)
+        return -1;
+    pxdoc_t *doc = t->doc;
+    pxhead_t *h = doc->px_head;
+    // Writing is only supported for the verified non-indexed layout.
+    if (gpx_table_write_recordsize(t) <= 0)
+        return -1;
+    int numfields = h->px_numfields;
+    if (numfields != n)
+        return -1;
+
+    pxval_t **arr = (pxval_t **)doc->malloc(doc, (size_t)numfields * sizeof *arr,
+                                            "Allocate memory for insert value array");
+    if (!arr)
+        return -1;
+    for (int i = 0; i < numfields; i++) {
+        pxval_t *v = (pxval_t *)doc->malloc(doc, sizeof *v, "Allocate memory for pxval_t");
+        if (!v) {
+            for (int j = 0; j <= i; j++)
+                doc->free(doc, arr[j]);
+            doc->free(doc, arr);
+            return -1;
+        }
+        memset(v, 0, sizeof *v);
+        arr[i] = v;
+        const gpx_in_value *in = &vals[i];
+        if (in->isnull) {
+            v->isnull = 1;
+            continue;
+        }
+        pxfield_t *f = PX_get_field(doc, i);
+        int ok = 0;
+        switch (in->kind) {
+        case GPX_IN_KIND_INT:
+            if (f && (f->px_ftype == pxfShort || f->px_ftype == pxfLong ||
+                      f->px_ftype == pxfAutoInc || f->px_ftype == pxfDate ||
+                      f->px_ftype == pxfTime || f->px_ftype == pxfLogical)) {
+                v->value.lval = in->ival;
+                ok = 1;
+            }
+            break;
+        case GPX_IN_KIND_DOUBLE:
+            if (f && (f->px_ftype == pxfNumber || f->px_ftype == pxfCurrency ||
+                      f->px_ftype == pxfTimestamp)) {
+                v->value.dval = in->dval;
+                ok = 1;
+            }
+            break;
+        case GPX_IN_KIND_TEXT:
+            // The payload is C-owned and NUL-terminated; pxlib copies it
+            // into the record during PX_insert_record.
+            if (f && f->px_ftype == pxfAlpha && in->text && in->textlen >= 0) {
+                v->value.str.val = (char *)in->text;
+                v->value.str.len = in->textlen;
+                ok = 1;
+            }
+            break;
+        case GPX_IN_KIND_BYTES:
+            if (f && f->px_ftype == pxfBytes && in->bytes && in->byteslen > 0) {
+                v->value.str.val = (char *)in->bytes;
+                v->value.str.len = in->byteslen;
+                ok = 1;
+            }
+            break;
+        default:
+            break;
+        }
+        if (!ok) {
+            for (int j = 0; j <= i; j++)
+                doc->free(doc, arr[j]);
+            doc->free(doc, arr);
+            return -1;
+        }
+    }
+
+    // The message buffer keeps the first error of a table's life; clear it
+    // so a failure of this call reports its own reason. The const in the
+    // prototype decorates the API only; the handle is ours to mutate.
+    gpx_table *tt = (gpx_table *)t;
+    tt->message[0] = '\0';
+    int recno = PX_insert_record(doc, arr);
+
+    for (int i = 0; i < numfields; i++)
+        doc->free(doc, arr[i]);
+    doc->free(doc, arr);
+
+    if (recno >= 0) {
+        // pxlib keeps the last data block in a memory cache and writes it
+        // to the stream only on a block switch or at close; force it out
+        // so the file (and the cached size below) reflects the insert.
+        px_flush(doc, doc->px_stream);
+        // The stream writes still sit in the stdio buffer, which fstat
+        // cannot see; flush this table's own stream first.
+        fflush(t->fp);
+        // The read path caps record positions by the size captured at
+        // open, so refresh it.
+        int64_t sz = opened_file_size(t->fp);
+        if (sz >= 0)
+            tt->opened_size = sz;
+    }
+    return recno;
+}
+
+unsigned char *gpx_in_alloc(int len) {
+    if (len < 0)
+        return NULL;
+    return (unsigned char *)malloc((size_t)len);
+}
+
+void gpx_in_free(unsigned char *p) {
+    free(p);
 }
 
 void gpx_table_close(gpx_table *t) {

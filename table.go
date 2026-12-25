@@ -70,9 +70,10 @@ func WithBlobFile(path string) Option {
 // and Timestamp. Unsupported layouts and kinds return ErrUnsupported.
 // Reading works as usual.
 //
-// This release validates write input fully (see Insert, Update, Delete)
-// but the write itself is not implemented yet: a validated record is
-// reported with ErrUnsupported and the file stays unchanged.
+// Insert writes records for the supported kinds (BCD fields are rejected
+// for any value; see Insert). Update and Delete are not implemented in
+// this release yet: a validated request is reported with ErrUnsupported
+// and the file stays unchanged.
 func WithWrite() Option {
 	return func(c *openConfig) { c.write = true }
 }

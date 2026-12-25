@@ -25,6 +25,11 @@ var (
 	// was not opened with WithWrite.
 	ErrReadOnly = errors.New("table was opened read-only")
 
+	// ErrTableModified is returned by Rows when the table was modified
+	// through the same Table (or a copy of it) while the iteration was
+	// running. The iteration ends with this single error.
+	ErrTableModified = errors.New("table was modified during iteration")
+
 	// ErrInvalidValue is returned when a value does not fit its target
 	// field: wrong Go type, an out-of-range number or time, a string
 	// longer than the field after encoding, an unknown field name in

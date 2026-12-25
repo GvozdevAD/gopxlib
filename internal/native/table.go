@@ -52,6 +52,9 @@ type Table struct {
 
 	mu     sync.Mutex
 	closed bool
+	// generation changes after every successful write so an in-progress
+	// iteration can notice the modification.
+	generation uint64
 }
 
 // OpenTable opens path read-only. The path must not contain a NUL byte.

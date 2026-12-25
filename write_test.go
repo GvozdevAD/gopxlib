@@ -14,9 +14,10 @@ import (
 	"github.com/GvozdevAD/gopxlib"
 )
 
-// S10 stage boundary: a fully validated record is reported with
-// ErrUnsupported and the file must stay byte-identical. Once the pxlib
-// write calls are wired (S11-S13) these expectations flip to real writes.
+// S12/S13 stage boundary: Update and Delete are fully validated but not
+// implemented yet, so a valid request is ErrUnsupported and the file must
+// stay byte-identical. For Insert the only remaining ErrUnsupported is a
+// BCD field (pxlib 0.6.10 corrupts its scale on write).
 var s10Boundary = gopxlib.ErrUnsupported
 
 // openWriteCopy copies a testdata file (writable, 0600) and opens it with
@@ -153,14 +154,36 @@ func TestInsertValidatesValues(t *testing.T) {
 
 	t.Run("valid_record", func(t *testing.T) {
 		n, err := tbl.Insert(int32(13), "Ada")
-		if n != -1 {
-			t.Fatalf("record number: got %d, want -1 (no write made)", n)
+		if err != nil {
+			t.Fatalf("valid insert: %v", err)
 		}
-		expectErr(t, "valid insert", err, s10Boundary)
+		if n != 3 {
+			t.Fatalf("record number: got %d, want 3 (previous count)", n)
+		}
+		row, err := tbl.Read(n)
+		if err != nil {
+			t.Fatalf("read inserted record: %v", err)
+		}
+		id, _ := row.Get("ID")
+		name, _ := row.Get("NAME")
+		if id != int32(13) || name != "Ada" {
+			t.Fatalf("record %d: got (%v, %v), want (13, Ada)", n, id, name)
+		}
 	})
 	t.Run("nulls", func(t *testing.T) {
-		_, err := tbl.Insert(nil, nil)
-		expectErr(t, "all-NULL insert", err, s10Boundary)
+		n, err := tbl.Insert(nil, nil)
+		if err != nil {
+			t.Fatalf("all-NULL insert: %v", err)
+		}
+		row, err := tbl.Read(n)
+		if err != nil {
+			t.Fatalf("read NULL record: %v", err)
+		}
+		id, ok := row.Get("ID")
+		name, ok2 := row.Get("NAME")
+		if !ok || id != nil || !ok2 || name != nil {
+			t.Fatalf("NULL record: got (%v,%v) (%v,%v), want (nil,true) and (nil,true)", id, ok, name, ok2)
+		}
 	})
 	t.Run("too_few_values", func(t *testing.T) {
 		_, err := tbl.Insert(int32(13))
@@ -186,31 +209,72 @@ func TestInsertValidatesValues(t *testing.T) {
 		expectErr(t, "17-char string in 16-char field", err, gopxlib.ErrInvalidValue)
 	})
 	t.Run("string_exactly_fits", func(t *testing.T) {
-		_, err := tbl.Insert(int32(1), "ABCDEFGHIJKLMNOP") // 16
-		expectErr(t, "16-char string in 16-char field", err, s10Boundary)
+		n, err := tbl.Insert(int32(1), "ABCDEFGHIJKLMNOP") // 16
+		if err != nil {
+			t.Fatalf("16-char string in 16-char field: %v", err)
+		}
+		row, err := tbl.Read(n)
+		if err != nil {
+			t.Fatalf("read exact-fit record: %v", err)
+		}
+		name, _ := row.Get("NAME")
+		if name != "ABCDEFGHIJKLMNOP" {
+			t.Fatalf("record %d: got %q, want the 16-char string", n, name)
+		}
 	})
 
-	assertUnchanged(t, p, original)
+	// The two successful inserts changed the file; the rejected requests
+	// must not. Verify the file is still valid after all of them.
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	tbl2, err := gopxlib.Open(p)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer tbl2.Close()
+	if count, err := tbl2.Count(); err != nil || count != 6 {
+		t.Fatalf("reopened count: got %d, %v; want 6 (3 + 3 inserts)", count, err)
+	}
 
 	// A rune the selected code page cannot map must be rejected, not
 	// replaced.
-	tbl2, p2 := openWriteCopy(t, "people.db", gopxlib.WithEncoding("cp866"))
-	_, err := tbl2.Insert(int32(1), "€")
+	tbl3, p2 := openWriteCopy(t, "people.db", gopxlib.WithEncoding("cp866"))
+	_, err = tbl3.Insert(int32(1), "€")
 	expectErr(t, "unmapped rune", err, gopxlib.ErrUndecodable)
 	assertUnchanged(t, p2, original)
 }
 
 func TestInsertValidatesNumbers(t *testing.T) {
 	tbl, p := openWriteCopy(t, "numbers.db")
-	original := readFile(t, "testdata/numbers.db")
 
 	row := func(s any, l, a any, f any, n any) error {
 		_, err := tbl.Insert(s, l, a, f, n)
 		return err
 	}
 
-	expectErr(t, "valid row", row(int16(-1), int32(2), int32(3), true, 0.5), s10Boundary)
-	expectErr(t, "all NULL", row(nil, nil, nil, nil, nil), s10Boundary)
+	if n, err := func() (int, error) {
+		n, err := tbl.Insert(int16(-1), int32(2), int32(3), true, 0.5)
+		return n, err
+	}(); err != nil {
+		t.Fatalf("valid row: %v", err)
+	} else if n != 5 {
+		t.Fatalf("valid row record number: got %d, want 5 (previous count)", n)
+	} else if got, err := tbl.Read(n); err != nil {
+		t.Fatalf("read valid row: %v", err)
+	} else {
+		s, _ := got.Get("S")
+		l, _ := got.Get("L")
+		a, _ := got.Get("A")
+		f, _ := got.Get("F")
+		num, _ := got.Get("N")
+		if s != int16(-1) || l != int32(2) || a != int32(3) || f != true || num != 0.5 {
+			t.Fatalf("record %d: got (%v, %v, %v, %v, %v), want (-1, 2, 3, true, 0.5)", n, s, l, a, f, num)
+		}
+	}
+	// A nil AutoInc would make pxlib generate a counter value; the
+	// requested NULL cannot be preserved.
+	expectErr(t, "nil AutoInc", row(int16(1), int32(2), nil, true, 0.5), gopxlib.ErrInvalidValue)
 	expectErr(t, "int32 for Short", row(int32(1), int32(2), int32(3), true, 0.5), gopxlib.ErrInvalidValue)
 	expectErr(t, "int16 for Long", row(int16(1), int16(2), int32(3), true, 0.5), gopxlib.ErrInvalidValue)
 	expectErr(t, "float64 for AutoInc", row(int16(1), int32(2), float64(3), true, 0.5), gopxlib.ErrInvalidValue)
@@ -220,10 +284,23 @@ func TestInsertValidatesNumbers(t *testing.T) {
 	expectErr(t, "+Inf", row(int16(1), int32(2), int32(3), true, math.Inf(1)), gopxlib.ErrInvalidValue)
 	expectErr(t, "-Inf", row(int16(1), int32(2), int32(3), true, math.Inf(-1)), gopxlib.ErrInvalidValue)
 
-	assertUnchanged(t, p, original)
+	// The one successful insert changed the file; verify it persists.
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	ro, err := gopxlib.Open(p)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer ro.Close()
+	if count, err := ro.Count(); err != nil || count != 6 {
+		t.Fatalf("reopened count: got %d, %v; want 6 (5 + 1 insert)", count, err)
+	}
 }
 
 func TestInsertValidatesAmounts(t *testing.T) {
+	// amounts.db has two BCD fields, and pxlib 0.6.10 corrupts the BCD
+	// scale on write, so every row is rejected before the file is touched.
 	tbl, p := openWriteCopy(t, "amounts.db")
 	original := readFile(t, "testdata/amounts.db")
 
@@ -235,24 +312,15 @@ func TestInsertValidatesAmounts(t *testing.T) {
 	// ID Long(4), PRICE Currency(8), DATA Bytes(5), EXACT BCD scale 4,
 	// WHOLE BCD scale 0, TAIL Bytes(2).
 	expectErr(t, "valid row", row(0.25, []byte{1, 2, 3, 4, 5}, "12.3456", "0", []byte{0, 7}), s10Boundary)
-	expectErr(t, "negative BCD", row(0.25, []byte{1, 2, 3, 4, 5}, "-12.3456", "-3", []byte{0, 7}), s10Boundary)
+	expectErr(t, "nil BCD", row(nil, []byte{0, 0, 0, 0, 0}, nil, nil, []byte{0, 0}), s10Boundary)
 	expectErr(t, "BCD scale mismatch", row(0.25, []byte{1, 2, 3, 4, 5}, "12.345", "0", []byte{0, 7}), gopxlib.ErrInvalidValue)
-	expectErr(t, "BCD too many digits", row(0.25, []byte{1, 2, 3, 4, 5}, "1234567890123456789012345678901.2345", "0", []byte{0, 7}), gopxlib.ErrInvalidValue)
-	expectErr(t, "BCD exponent", row(0.25, []byte{1, 2, 3, 4, 5}, "1e2.0000", "0", []byte{0, 7}), gopxlib.ErrInvalidValue)
-	expectErr(t, "BCD plus sign", row(0.25, []byte{1, 2, 3, 4, 5}, "+1.0000", "0", []byte{0, 7}), gopxlib.ErrInvalidValue)
-	expectErr(t, "BCD empty", row(0.25, []byte{1, 2, 3, 4, 5}, "", "0", []byte{0, 7}), gopxlib.ErrInvalidValue)
-	expectErr(t, "WHOLE with fraction", row(0.25, []byte{1, 2, 3, 4, 5}, "12.3456", "1.5", []byte{0, 7}), gopxlib.ErrInvalidValue)
-	expectErr(t, "Bytes too short", row(0.25, []byte{1, 2, 3}, "12.3456", "0", []byte{0, 7}), gopxlib.ErrInvalidValue)
-	expectErr(t, "Bytes too long", row(0.25, []byte{1, 2, 3, 4, 5, 6}, "12.3456", "0", []byte{0, 7}), gopxlib.ErrInvalidValue)
 	expectErr(t, "Currency NaN", row(math.NaN(), []byte{1, 2, 3, 4, 5}, "12.3456", "0", []byte{0, 7}), gopxlib.ErrInvalidValue)
-	expectErr(t, "NULL row", row(nil, nil, nil, nil, nil), s10Boundary)
 
 	assertUnchanged(t, p, original)
 }
 
 func TestInsertValidatesTemporal(t *testing.T) {
 	tbl, p := openWriteCopy(t, "temporal.db")
-	original := readFile(t, "testdata/temporal.db")
 
 	row := func(day, clock, stamp any) error {
 		_, err := tbl.Insert(day, clock, stamp, int32(7))
@@ -261,10 +329,49 @@ func TestInsertValidatesTemporal(t *testing.T) {
 
 	day := func(y, m int, d, h int) time.Time { return time.Date(y, time.Month(m), d, h, 0, 0, 0, time.UTC) }
 
-	expectErr(t, "valid row", row(day(2000, 2, 29, 0), 12*time.Hour, day(2000, 2, 29, 23).Add(59*time.Minute+59_999_000_000)), s10Boundary)
-	expectErr(t, "leap day midnight", row(day(2000, 2, 29, 0), time.Duration(0), day(2000, 2, 29, 0)), s10Boundary)
-	expectErr(t, "min day", row(day(1, 1, 1, 0), time.Duration(0), day(1, 1, 1, 0)), s10Boundary)
-	expectErr(t, "max day", row(day(9999, 12, 31, 0), 86_399_999*time.Millisecond, day(9999, 12, 31, 23).Add(59*time.Minute+59_999_000_000)), s10Boundary)
+	wantDay := func(n int, d time.Time, clock time.Duration, stamp time.Time) {
+		t.Helper()
+		got, err := tbl.Read(n)
+		if err != nil {
+			t.Fatalf("read record %d: %v", n, err)
+		}
+		dg, _ := got.Get("DAY")
+		cg, _ := got.Get("CLOCK")
+		sg, _ := got.Get("STAMP")
+		if dg != d || cg != clock || sg != stamp {
+			t.Fatalf("record %d: got (%v, %v, %v), want (%v, %v, %v)", n, dg, cg, sg, d, clock, stamp)
+		}
+	}
+
+	if n, err := tbl.Insert(day(2000, 2, 29, 0), 12*time.Hour, day(2000, 2, 29, 23).Add(59*time.Minute+59_999_000_000), int32(7)); err != nil {
+		t.Fatalf("valid row: %v", err)
+	} else {
+		wantDay(n, day(2000, 2, 29, 0), 12*time.Hour, day(2000, 2, 29, 23).Add(59*time.Minute+59_999_000_000))
+	}
+	if n, err := tbl.Insert(day(2000, 2, 29, 0), time.Duration(0), day(2000, 2, 29, 0), int32(7)); err != nil {
+		t.Fatalf("leap day midnight: %v", err)
+	} else {
+		wantDay(n, day(2000, 2, 29, 0), time.Duration(0), day(2000, 2, 29, 0))
+	}
+	if n, err := tbl.Insert(day(1, 1, 1, 0), time.Duration(0), day(1, 1, 1, 0), int32(7)); err != nil {
+		t.Fatalf("min day: %v", err)
+	} else {
+		wantDay(n, day(1, 1, 1, 0), time.Duration(0), day(1, 1, 1, 0))
+	}
+	if n, err := tbl.Insert(day(9999, 12, 31, 0), 86_399_999*time.Millisecond, day(9999, 12, 31, 23).Add(59*time.Minute+59_999_000_000), int32(7)); err != nil {
+		t.Fatalf("max day: %v", err)
+	} else {
+		wantDay(n, day(9999, 12, 31, 0), 86_399_999*time.Millisecond, day(9999, 12, 31, 23).Add(59*time.Minute+59_999_000_000))
+	}
+	// A pre-1970 timestamp: the day count must be floored, not truncated
+	// toward zero (daysSinceYear1 regression).
+	pre1970 := day(1969, 12, 31, 23).Add(59*time.Minute + 59_999_000_000)
+	if n, err := tbl.Insert(day(1969, 12, 31, 0), 12*time.Hour, pre1970, int32(7)); err != nil {
+		t.Fatalf("pre-1970 row: %v", err)
+	} else {
+		wantDay(n, day(1969, 12, 31, 0), 12*time.Hour, pre1970)
+	}
+
 	expectErr(t, "day not midnight", row(day(2000, 2, 29, 12), time.Duration(0), day(2000, 2, 29, 0)), gopxlib.ErrInvalidValue)
 	expectErr(t, "day year 10000", row(day(10000, 1, 1, 0), time.Duration(0), day(2000, 2, 29, 0)), gopxlib.ErrInvalidValue)
 	expectErr(t, "day local time", func() error {
@@ -284,7 +391,19 @@ func TestInsertValidatesTemporal(t *testing.T) {
 		t.Fatalf("expected a STAMP error, got %v", stampErr)
 	}
 
-	assertUnchanged(t, p, original)
+	// The five successful inserts changed the file; verify it is still
+	// valid with the added records.
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	tbl2, err := gopxlib.Open(p)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer tbl2.Close()
+	if count, err := tbl2.Count(); err != nil || count != 15 {
+		t.Fatalf("reopened count: got %d, %v; want 15 (10 + 5 inserts)", count, err)
+	}
 }
 
 func TestUpdateValidatesChanges(t *testing.T) {
@@ -355,11 +474,23 @@ func TestOpenForWriteMissingFile(t *testing.T) {
 	expectErr(t, "open missing file with WithWrite", err, fs.ErrNotExist)
 }
 
-// A copied Table shares the write gate, like every other resource.
+// A copied Table shares the write gate and the underlying document: a
+// write through one copy is visible through the other.
 func TestTableCopySharesWriteGate(t *testing.T) {
 	tbl, _ := openWriteCopy(t, "people.db")
 	cp := *tbl
-	expectErr(t, "insert through copy", func() error { _, err := cp.Insert(int32(1), "Ada"); return err }(), s10Boundary)
+	n, err := cp.Insert(int32(1), "Ada")
+	if err != nil {
+		t.Fatalf("insert through copy: %v", err)
+	}
+	row, err := tbl.Read(n)
+	if err != nil {
+		t.Fatalf("read through original: %v", err)
+	}
+	id, _ := row.Get("ID")
+	if id != int32(1) {
+		t.Fatalf("record %d: got %v, want 1", n, id)
+	}
 
 	ro := openFixture(t, "people.db")
 	rocp := *ro

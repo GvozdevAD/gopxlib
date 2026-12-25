@@ -122,6 +122,38 @@ int gpx_field_alpha(const gpx_table *t, const char *buf, int fieldno, char **val
  * a no-op. */
 void gpx_alpha_free(const gpx_table *t, char *v);
 
+/* One input value for gpx_table_insert, in on-disk field order. The text
+ * and bytes pointers must be C-owned (see gpx_in_alloc) and valid only
+ * during the call; they must not point into Go memory. */
+typedef struct gpx_in_value {
+    int isnull;
+    int kind;                    // GPX_IN_KIND_*, ignored when isnull
+    long ival;                   // Short, Long, AutoInc, Date, Time, Logical
+    double dval;                 // Number, Currency, Timestamp
+    const unsigned char *text;   // encoded Alpha bytes, NUL-terminated
+    int textlen;
+    const unsigned char *bytes;  // Bytes payload, exact field width
+    int byteslen;
+} gpx_in_value;
+
+/* Allocates a C-owned buffer of len bytes. The caller releases it with
+ * gpx_in_free after the gpx_table_insert call that used it returns. */
+unsigned char *gpx_in_alloc(int len);
+void gpx_in_free(unsigned char *p);
+
+#define GPX_IN_KIND_INT 1
+#define GPX_IN_KIND_DOUBLE 2
+#define GPX_IN_KIND_TEXT 3
+#define GPX_IN_KIND_BYTES 4
+
+/* Inserts one record covering every field of the table in on-disk order.
+ * Returns the record number pxlib assigned (>= 0, not necessarily the
+ * previous count) and refreshes the cached file size, or -1 on failure
+ * (gpx_table_message explains; gpx_table_status stays GPX_OK). The pxval_t
+ * array and all value copies are allocated and released by this function.
+ */
+int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n);
+
 // gpx_table_close releases exactly the resources allocated for t. Call it
 // once per successful gpx_table_open, also for a table that failed to open.
 void gpx_table_close(gpx_table *t);

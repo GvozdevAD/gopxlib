@@ -96,7 +96,7 @@ func TestWriteRejectsLossyInput(t *testing.T) {
 		{"people.db", "NAME", "leading_nul", "\x00B"},
 		{"temporal.db", "DAY", "shifted_midnight", shifted},
 		{"temporal.db", "STAMP", "non_utc_stamp", shifted},
-		{"amounts.db", "WHOLE", "trailing_point", "7."},
+		{"amounts.db", "EXACT", "trailing_point", "7."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tbl, path := openWriteCopy(t, tc.file)
@@ -105,7 +105,7 @@ func TestWriteRejectsLossyInput(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			values := make([]any, len(fields))
+			values := fillRow(t, fields)
 			found := false
 			for i, f := range fields {
 				if f.Name == tc.field {
@@ -134,27 +134,96 @@ func TestWriteRejectsLossyInput(t *testing.T) {
 	}
 }
 
+// fillRow returns a value for every field that passes validation, so a
+// test can override exactly one field and observe its own error. BCD
+// fields get a correctly scaled zero: BCD writes are rejected in this
+// release, but a malformed value must still be reported first.
+func fillRow(t *testing.T, fields []gopxlib.Field) []any {
+	t.Helper()
+	row := make([]any, len(fields))
+	for i, f := range fields {
+		switch f.Kind {
+		case gopxlib.KindAlpha:
+			row[i] = strings.Repeat("x", f.Size)
+		case gopxlib.KindBytes:
+			row[i] = make([]byte, f.Size)
+		case gopxlib.KindShort:
+			row[i] = int16(0)
+		case gopxlib.KindLong, gopxlib.KindAutoInc:
+			row[i] = int32(0)
+		case gopxlib.KindLogical:
+			row[i] = false
+		case gopxlib.KindNumber, gopxlib.KindCurrency:
+			row[i] = float64(0)
+		case gopxlib.KindBCD:
+			s := "0"
+			if f.Scale > 0 {
+				s = "0." + strings.Repeat("0", f.Scale)
+			}
+			row[i] = s
+		case gopxlib.KindDate:
+			row[i] = time.Date(2000, 2, 29, 0, 0, 0, 0, time.UTC)
+		case gopxlib.KindTime:
+			row[i] = 12 * time.Hour
+		case gopxlib.KindTimestamp:
+			row[i] = time.Date(2000, 2, 29, 12, 0, 0, 0, time.UTC)
+		default:
+			t.Fatalf("field %d: unsupported kind %#x", i, f.Kind)
+		}
+	}
+	return row
+}
+
 func TestWriteAdjacentValuesPassValidation(t *testing.T) {
 	tbl, p := openWriteCopy(t, "numbers.db")
 	n, err := tbl.Insert(int16(-32767), int32(-2147483647), int32(-2147483647), false, 0.0)
-	if n != -1 {
-		t.Fatalf("insert id = %d, want -1", n)
+	if err != nil {
+		t.Fatalf("insert lower bounds: %v", err)
 	}
-	expectErr(t, "lower bounds", err, s10Boundary)
+	got, err := tbl.Read(n)
+	if err != nil {
+		t.Fatalf("read lower bounds: %v", err)
+	}
+	s, _ := got.Get("S")
+	l, _ := got.Get("L")
+	a, _ := got.Get("A")
+	f, _ := got.Get("F")
+	num, _ := got.Get("N")
+	if s != int16(-32767) || l != int32(-2147483647) || a != int32(-2147483647) || f != false || num != 0.0 {
+		t.Fatalf("record %d: got (%v, %v, %v, %v, %v), want (-32767, -2147483647, -2147483647, false, 0.0)", n, s, l, a, f, num)
+	}
 	if err := tbl.Close(); err != nil {
 		t.Fatal(err)
 	}
-	assertUnchanged(t, p, readFile(t, "testdata/numbers.db"))
-	alpha, path := openWriteCopy(t, "people.db")
-	_, err = alpha.Insert(int32(0), " ")
-	expectErr(t, "one space", err, s10Boundary)
-	if err := alpha.Close(); err != nil {
-		t.Fatal(err)
+	if count, err := func() (int, error) {
+		ro, err := gopxlib.Open(p)
+		if err != nil {
+			return 0, err
+		}
+		defer ro.Close()
+		return ro.Count()
+	}(); err != nil || count != 6 {
+		t.Fatalf("reopened count: got %d, %v; want 6", count, err)
 	}
-	assertUnchanged(t, path, readFile(t, "testdata/people.db"))
+	alpha, _ := openWriteCopy(t, "people.db")
+	n, err = alpha.Insert(int32(0), " ")
+	if err != nil {
+		t.Fatalf("insert one space: %v", err)
+	}
+	got, err = alpha.Read(n)
+	if err != nil {
+		t.Fatalf("read one space: %v", err)
+	}
+	name, _ := got.Get("NAME")
+	if name != " " {
+		t.Fatalf("record %d: got %q, want a single space", n, name)
+	}
 }
 
 func TestWriteFullFractionScale(t *testing.T) {
+	// BCD writes are unsupported in this release (pxlib 0.6.10 corrupts
+	// the scale), so even a correctly formatted scale-32 value is rejected
+	// before the file is touched.
 	data := readFile(t, "testdata/amounts.db")
 	if len(data) < 144 || data[57] != 12 || data[0x7f] != 4 {
 		t.Fatal("unexpected amounts layout")
@@ -172,6 +241,9 @@ func TestWriteFullFractionScale(t *testing.T) {
 	frac := strings.Repeat("1", 32)
 	expectErr(t, "32 fractional digits", tbl.Update(0, map[string]any{"EXACT": "0." + frac}), s10Boundary)
 	expectErr(t, "33 significant digits", tbl.Update(0, map[string]any{"EXACT": "1." + frac}), gopxlib.ErrInvalidValue)
+	// Insert on the same table is rejected by the BCD gate as well.
+	_, insErr := tbl.Insert(int32(1), 0.25, []byte{1, 2, 3, 4, 5}, "0."+frac, "0", []byte{0, 7})
+	expectErr(t, "insert BCD", insErr, s10Boundary)
 	if err := tbl.Close(); err != nil {
 		t.Fatal(err)
 	}
