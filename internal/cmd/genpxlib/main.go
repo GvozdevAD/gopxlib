@@ -220,7 +220,8 @@ func run(archive, outDir string) error {
 	return nil
 }
 
-// transform applies the fixed S15b transformations to one input file.
+// transform applies the fixed transformations described in README.md to
+// one input file.
 func transform(f file, raw []byte) ([]byte, []string, error) {
 	body := raw
 	var t []string

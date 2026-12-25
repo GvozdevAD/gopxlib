@@ -10,12 +10,12 @@ import (
 	"github.com/GvozdevAD/gopxlib"
 )
 
-// The fixtures in testdata were copied from the S04 review and regenerate
+// The fixtures in testdata were generated for review and regenerate
 // byte-for-byte via testdata/generate_cases.go. In every table record 0 has
 // ID = int32(13) and record 1 keeps the original "Boris" row.
 
-// openS05 opens one encoding fixture and registers its cleanup.
-func openS05(t testing.TB, file string, opts ...gopxlib.Option) *gopxlib.Table {
+// openFixture opens one encoding fixture and registers its cleanup.
+func openEncodingFixture(t testing.TB, file string, opts ...gopxlib.Option) *gopxlib.Table {
 	t.Helper()
 	path := filepath.Join("testdata", file)
 	tbl, err := gopxlib.Open(path, opts...)
@@ -61,7 +61,7 @@ func idOf0(t *testing.T, tbl *gopxlib.Table) any {
 // TestCP866DecodesCyrillicValue reads the CP866 sample with the code page
 // from the header and expects the exact Cyrillic string, not raw bytes.
 func TestCP866DecodesCyrillicValue(t *testing.T) {
-	tbl := openS05(t, "cp866.db")
+	tbl := openEncodingFixture(t, "cp866.db")
 	if got := nameOf(t, tbl, "NAME"); got != "Привет" {
 		t.Fatalf("NAME: got %q, want %q", got, "Привет")
 	}
@@ -81,7 +81,7 @@ func TestCP866DecodesCyrillicValue(t *testing.T) {
 // TestCP1251DecodesCyrillicValue reads the Windows-1251 sample with the
 // code page from the header and expects the exact Cyrillic string.
 func TestCP1251DecodesCyrillicValue(t *testing.T) {
-	tbl := openS05(t, "cp1251.db")
+	tbl := openEncodingFixture(t, "cp1251.db")
 	if got := nameOf(t, tbl, "NAME"); got != "Привет" {
 		t.Fatalf("NAME: got %q, want %q", got, "Привет")
 	}
@@ -93,7 +93,7 @@ func TestCP1251DecodesCyrillicValue(t *testing.T) {
 // TestCP850DecodesLatinExtended reads the CP850 sample (Caf\x82 \x9b) with
 // the code page from the header and expects the accented characters.
 func TestCP850DecodesLatinExtended(t *testing.T) {
-	tbl := openS05(t, "cp850.db")
+	tbl := openEncodingFixture(t, "cp850.db")
 	if got := nameOf(t, tbl, "NAME"); got != "Café ø" {
 		t.Fatalf("NAME: got %q, want %q", got, "Café ø")
 	}
@@ -102,7 +102,7 @@ func TestCP850DecodesLatinExtended(t *testing.T) {
 // TestWindows1252DecodesLatinExtended reads the Windows-1252 sample
 // (Caf\xe9 \xf8) with the code page from the header.
 func TestWindows1252DecodesLatinExtended(t *testing.T) {
-	tbl := openS05(t, "cp1252.db")
+	tbl := openEncodingFixture(t, "cp1252.db")
 	if got := nameOf(t, tbl, "NAME"); got != "Café ø" {
 		t.Fatalf("NAME: got %q, want %q", got, "Café ø")
 	}
@@ -112,7 +112,7 @@ func TestWindows1252DecodesLatinExtended(t *testing.T) {
 // aliases, case-insensitively. Every alias must decode the same bytes.
 func TestCP866AliasSpellings(t *testing.T) {
 	for _, alias := range []string{"cp866", "CP866", "Cp866", "866", "CP 866", "cp_866", "IBM-CP866", "ibm866"} {
-		tbl := openS05(t, "cp866.db", gopxlib.WithEncoding(alias))
+		tbl := openEncodingFixture(t, "cp866.db", gopxlib.WithEncoding(alias))
 		if got := nameOf(t, tbl, "NAME"); got != "Привет" {
 			t.Fatalf("alias %q: NAME got %q, want %q", alias, got, "Привет")
 		}
@@ -148,7 +148,7 @@ func TestUnknownEncodingNameIsRejected(t *testing.T) {
 // TestCyrillicFieldNameDecodes proves field names are decoded with the
 // selected name code page and that Fields and Row.Get agree on the name.
 func TestCyrillicFieldNameDecodes(t *testing.T) {
-	tbl := openS05(t, "mixed.db", gopxlib.WithFieldNameEncoding("windows-1251"))
+	tbl := openEncodingFixture(t, "mixed.db", gopxlib.WithFieldNameEncoding("windows-1251"))
 	fields, err := tbl.Fields()
 	if err != nil {
 		t.Fatalf("fields: %v", err)
@@ -170,13 +170,13 @@ func TestCyrillicFieldNameDecodes(t *testing.T) {
 // with independent code pages: name from WithFieldNameEncoding, value from
 // the header (CP866).
 func TestMixedNameAndDataEncodings(t *testing.T) {
-	tbl := openS05(t, "mixed.db", gopxlib.WithFieldNameEncoding("windows-1251"))
+	tbl := openEncodingFixture(t, "mixed.db", gopxlib.WithFieldNameEncoding("windows-1251"))
 	if got := nameOf(t, tbl, "ТЕМА"); got != "Привет" {
 		t.Fatalf("value: got %q, want %q", got, "Привет")
 	}
 	// The same bytes decoded with the name's code page (Windows-1251) would
 	// give a different string; the value must keep the header code page.
-	tbl2 := openS05(t, "mixed.db", gopxlib.WithEncoding("windows-1251"))
+	tbl2 := openEncodingFixture(t, "mixed.db", gopxlib.WithEncoding("windows-1251"))
 	if got := nameOf(t, tbl2, "ТЕМА"); got != "ЏаЁўҐв" {
 		t.Fatalf("value with windows-1251: got %q, want %q", got, "ЏаЁўҐв")
 	}
@@ -186,7 +186,7 @@ func TestMixedNameAndDataEncodings(t *testing.T) {
 // header code page: the header says 1252, the option says CP866, and the
 // CP866 decoding must appear.
 func TestExplicitEncodingOverridesHeader(t *testing.T) {
-	tbl := openS05(t, "override.db", gopxlib.WithEncoding("cp866"))
+	tbl := openEncodingFixture(t, "override.db", gopxlib.WithEncoding("cp866"))
 	if got := nameOf(t, tbl, "NAME"); got != "Привет" {
 		t.Fatalf("NAME: got %q, want %q", got, "Привет")
 	}
@@ -196,7 +196,7 @@ func TestExplicitEncodingOverridesHeader(t *testing.T) {
 // (0x8F in Windows-1252) is not silently replaced: Read must fail with
 // ErrUndecodable instead of returning a string with U+FFFD.
 func TestUnmappedByteIsAnError(t *testing.T) {
-	tbl := openS05(t, "override.db")
+	tbl := openEncodingFixture(t, "override.db")
 	_, err := tbl.Read(0)
 	if err == nil || !errors.Is(err, gopxlib.ErrUndecodable) {
 		t.Fatalf("read: got err %v, want ErrUndecodable", err)
@@ -207,7 +207,7 @@ func TestUnmappedByteIsAnError(t *testing.T) {
 // header keeps the table openable, but a non-ASCII byte in a value fails
 // with ErrUndecodable rather than decoding as the wrong code page.
 func TestUnknownCodePageFallsBackToASCII(t *testing.T) {
-	tbl := openS05(t, "unknown.db")
+	tbl := openEncodingFixture(t, "unknown.db")
 	if _, err := tbl.Fields(); err != nil {
 		t.Fatalf("fields: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestUnknownCodePageFallsBackToASCII(t *testing.T) {
 		t.Fatalf("read: got err %v, want ErrUndecodable", err)
 	}
 	// With an explicit option the same bytes decode correctly.
-	tbl2 := openS05(t, "unknown.db", gopxlib.WithEncoding("windows-1251"))
+	tbl2 := openEncodingFixture(t, "unknown.db", gopxlib.WithEncoding("windows-1251"))
 	if got := nameOf(t, tbl2, "NAME"); got != "Привет" {
 		t.Fatalf("NAME: got %q, want %q", got, "Привет")
 	}
@@ -225,7 +225,7 @@ func TestUnknownCodePageFallsBackToASCII(t *testing.T) {
 // TestSpacesArePreserved proves leading and trailing spaces survive
 // decoding untouched.
 func TestSpacesArePreserved(t *testing.T) {
-	tbl := openS05(t, "spaces.db")
+	tbl := openEncodingFixture(t, "spaces.db")
 	if got := nameOf(t, tbl, "NAME"); got != "  Ada  " {
 		t.Fatalf("NAME: got %q, want %q", got, "  Ada  ")
 	}
@@ -294,8 +294,8 @@ func TestRowSurvivesCloseWithEncoding(t *testing.T) {
 // TestTwoTablesWithDifferentEncodings proves two tables with different
 // code pages stay independent, read concurrently from two goroutines.
 func TestTwoTablesWithDifferentEncodings(t *testing.T) {
-	a := openS05(t, "cp866.db")
-	b := openS05(t, "cp1251.db")
+	a := openEncodingFixture(t, "cp866.db")
+	b := openEncodingFixture(t, "cp1251.db")
 	check := func(label string, tbl *gopxlib.Table) {
 		for i := range 100 {
 			row, err := tbl.Read(0)
@@ -318,7 +318,7 @@ func TestTwoTablesWithDifferentEncodings(t *testing.T) {
 // TestRowsSurfacesUndecodable proves Rows ends with the ErrUndecodable
 // error instead of yielding a corrupted row.
 func TestRowsSurfacesUndecodable(t *testing.T) {
-	tbl := openS05(t, "unknown.db")
+	tbl := openEncodingFixture(t, "unknown.db")
 	var rows []gopxlib.Row
 	var errs []error
 	for row, err := range tbl.Rows() {
@@ -339,7 +339,7 @@ func TestRowsSurfacesUndecodable(t *testing.T) {
 // BenchmarkDecodeCyrillic measures one full read of the CP866 sample
 // through the public API per iteration.
 func BenchmarkDecodeCyrillic(b *testing.B) {
-	tbl := openS05(b, "cp866.db")
+	tbl := openEncodingFixture(b, "cp866.db")
 	for b.Loop() {
 		row, err := tbl.Read(0)
 		if err != nil {

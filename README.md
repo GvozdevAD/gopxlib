@@ -2,7 +2,7 @@
 
 Read Paradox `.db` files from Go. gopxlib uses [pxlib](https://pxlib.sourceforge.net/)
 0.6.10 through cgo and opens tables read-only by default. The development
-branch also supports [write validation](#writing-validation-only).
+branch also supports writing records (see [Writing](#writing)).
 
 | Paradox field | Go value |
 | --- | --- |
@@ -55,12 +55,14 @@ defer tbl.Close()
 The `.mb` file is opened lazily, shared by a copied `Table`, and closed by
 `Close`. A `Row` snapshot stays usable after the table is closed.
 
-## Writing (validation only)
+## Writing
 
 `WithWrite` opens the table for writing and enables the write interface.
-This development version validates requests. For valid inputs, `Insert`,
-`Update` and `Delete` return `ErrUnsupported` and leave the file unchanged.
-Actual writes are planned for later stages.
+This development version writes `Insert` requests; `Update` and `Delete`
+are validated but not implemented yet — they return `ErrUnsupported` and
+leave the file unchanged. BCD fields are rejected for any value on write
+because pxlib 0.6.10 stores a corrupted scale, and NULL is rejected for
+AutoInc and Bytes fields because it cannot be preserved on re-read.
 
 - A table opened without `WithWrite` returns `ErrReadOnly` from all
   three operations.
@@ -442,8 +444,8 @@ configuration or an incomplete entry gets a separate directory.
 A warm run still builds your Go application and can reuse pxlib without
 compiling its C sources again.
 
-Bundling the pxlib C sources inside the Go module is discussed separately
-(S15); this command always links a locally built pxlib.
+Bundling the pxlib C sources inside the Go module is discussed separately;
+this command always links a locally built pxlib.
 
 ## Build the sample CLI
 
@@ -468,8 +470,10 @@ the path so you can inspect the result.
 ## Compatibility
 
 - Read-only access to unencrypted Paradox tables, as supported by pxlib 0.6.10.
-- Writing: `WithWrite` input validation only; `Insert`, `Update` and
-  `Delete` report `ErrUnsupported` and leave the file unchanged.
+- Writing: `Insert` writes the supported kinds; `Update` and `Delete` are
+  validated but report `ErrUnsupported` and leave the file unchanged.
+  BCD fields are rejected for any value, and NULL is rejected for AutoInc
+  and Bytes fields.
 - Field types: see the table at the top of this file. Graphic, OLE, and
   formatted memo fields are reported by `Fields()` but return
   `ErrUnsupported` on read.

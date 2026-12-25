@@ -38,10 +38,10 @@ func (t *Table) checkWriteAccess() error {
 	return nil
 }
 
-// writeNotImplemented marks the S12/S13 boundary: the input is fully
-// validated, but no pxlib write call (PX_update_record and friends) is
-// made yet, so the table file is guaranteed unchanged. The next stages
-// replace this error with the real write.
+// writeNotImplemented marks the not-implemented boundary of Update and
+// Delete: the input is fully validated, but no pxlib write call
+// (PX_update_record and friends) is made, so the table file is guaranteed
+// unchanged.
 func writeNotImplemented(op string) error {
 	return fmt.Errorf("%s: writing is not implemented in this release: %w", op, ErrUnsupported)
 }

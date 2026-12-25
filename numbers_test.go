@@ -9,7 +9,7 @@ import (
 	gopxlib "github.com/GvozdevAD/gopxlib"
 )
 
-// numbersDB is the S06a fixture: five fields that sit next to each other in
+// numbersDB is a fixture with five fields that sit next to each other in
 // one 19-byte record, so a wrong field offset reads a neighbour's bytes.
 //
 //	On-disk field order: S (Short), L (Long), A (AutoInc), F (Logical), N (Number).

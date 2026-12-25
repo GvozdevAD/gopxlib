@@ -14,10 +14,10 @@ import (
 	"github.com/GvozdevAD/gopxlib"
 )
 
-// S12/S13 stage boundary: Update and Delete are fully validated but not
-// implemented yet, so a valid request is ErrUnsupported and the file must
-// stay byte-identical. For Insert the only remaining ErrUnsupported is a
-// BCD field (pxlib 0.6.10 corrupts its scale on write).
+// Update and Delete are fully validated but not implemented in this
+// release, so a valid request is ErrUnsupported and the file must stay
+// byte-identical. For Insert the only remaining ErrUnsupported is a BCD
+// field (pxlib 0.6.10 corrupts its scale on write).
 var s10Boundary = gopxlib.ErrUnsupported
 
 // openWriteCopy copies a testdata file (writable, 0600) and opens it with

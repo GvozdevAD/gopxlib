@@ -9,6 +9,26 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- `Table.Insert` writes a real record through pxlib `PX_insert_record`:
+  one value per field in on-disk order, `nil` for NULL, and the record
+  number pxlib assigned is returned. NULL is rejected for AutoInc and
+  Bytes fields because the requested NULL cannot be preserved on re-read;
+  BCD fields are rejected for any value because pxlib 0.6.10 stores them
+  with a corrupted scale.
+- `Table.Rows` ends a running iteration with a single explicit
+  `ErrTableModified` error when the table was modified through the same
+  `Table` (or a copy of it) while iterating.
+- `pxprobe insert <table.db>` interactively appends one record: it lists
+  the fields with their accepted input form, prompts for a value per
+  field, and performs a single insert. An interrupted or rejected input
+  leaves the file unchanged.
+
+### Changed
+
+- `WithWrite` no longer reports every validated record as
+  `ErrUnsupported`; Insert writes the supported kinds. Update and Delete
+  remain not implemented in this release.
+
 - The pxlib 0.6.10 C sources are bundled with the module: a plain
   `go build` compiles and links them, so no Make, CMake, pxlib archive,
   or custom CGO flags are needed. Building still requires cgo and a C
