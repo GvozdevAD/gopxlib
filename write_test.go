@@ -278,7 +278,11 @@ func TestInsertValidatesTemporal(t *testing.T) {
 	expectErr(t, "clock negative", row(day(2000, 2, 29, 0), -time.Millisecond, day(2000, 2, 29, 0)), gopxlib.ErrInvalidValue)
 	expectErr(t, "clock sub-millisecond", row(day(2000, 2, 29, 0), 1500*time.Microsecond, day(2000, 2, 29, 0)), gopxlib.ErrInvalidValue)
 	expectErr(t, "stamp year 10000", row(day(2000, 2, 29, 0), time.Duration(0), day(10000, 1, 1, 0)), gopxlib.ErrInvalidValue)
-	expectErr(t, "stamp sub-millisecond", row(day(2000, 2, 29, 0), 0, day(2000, 2, 29, 0).Add(time.Microsecond)), gopxlib.ErrInvalidValue)
+	stampErr := row(day(2000, 2, 29, 0), time.Duration(0), day(2000, 2, 29, 0).Add(time.Microsecond))
+	expectErr(t, "stamp sub-millisecond", stampErr, gopxlib.ErrInvalidValue)
+	if !strings.Contains(stampErr.Error(), "STAMP") {
+		t.Fatalf("expected a STAMP error, got %v", stampErr)
+	}
 
 	assertUnchanged(t, p, original)
 }
