@@ -9,10 +9,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- The pxlib 0.6.10 C sources are bundled with the module: a plain
+  `go build` compiles and links them, so no Make, CMake, pxlib archive,
+  or custom CGO flags are needed. Building still requires cgo and a C
+  compiler for the target platform.
+- External pxlib remains available with the `px_static` or `px_dynamic`
+  build tags against a prepared pxlib; using both tags at once fails the
+  build before linking.
 - `Table.Metadata` returns a snapshot of the Paradox header: format
   version in tenths, code page, sort order byte, encryption marker, table
   name, raw auto-increment counter, and record and field counts. The
   snapshot stays available after `Close`.
+- `pxprobe meta <table.db>` prints the header snapshot, with the file
+  format mapped to the Paradox release it denotes.
 
 ## [0.1.0] - 2026-12-24
 
