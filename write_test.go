@@ -14,10 +14,8 @@ import (
 	"github.com/GvozdevAD/gopxlib"
 )
 
-// Delete is fully validated but not implemented in this release, so a
-// valid request is ErrUnsupported and the file must stay byte-identical.
-// For Insert and Update the only remaining ErrUnsupported is a BCD
-// field: pxlib 0.6.10 corrupts its scale on write.
+// Insert and Update reject a BCD field with ErrUnsupported: pxlib 0.6.10
+// corrupts its scale on write.
 var s10Boundary = gopxlib.ErrUnsupported
 
 // openWriteCopy copies a testdata file (writable, 0600) and opens it with
@@ -431,8 +429,9 @@ func TestDeleteValidatesIndex(t *testing.T) {
 
 	expectErr(t, "negative index", tbl.Delete(-1), gopxlib.ErrOutOfRange)
 	expectErr(t, "index out of range", tbl.Delete(3), gopxlib.ErrOutOfRange)
-	expectErr(t, "valid index", tbl.Delete(1), s10Boundary)
 
+	// A delete with a valid index performs a real record delete and is
+	// covered by TestDeleteAcceptance, which the owner enables explicitly.
 	assertUnchanged(t, p, original)
 }
 

@@ -15,16 +15,16 @@
 //	}
 //
 // The package provides Open and Close, the readers Count, Fields, Read,
-// Rows and Metadata, and the writers Insert and Update (with WithWrite);
-// each Row exposes Get.
+// Rows and Metadata, and the writers Insert, Update, and Delete (with
+// WithWrite); each Row exposes Get.
 // Text values are decoded with the code page from the table header or an
 // explicit WithEncoding; field names can use a different page via
 // WithFieldNameEncoding. External BLOB and Memo values are read from the
 // table's .mb file, optionally selected by WithBlobFile.
 //
-// Update replaces a record in place when the table is opened with
-// WithWrite. Delete validates its arguments, but in this release it
-// returns ErrUnsupported; see their documentation.
+// Insert appends a record, Update replaces one in place, and Delete
+// removes one, all when the table is opened with WithWrite; see their
+// documentation.
 //
 // gopxlib is licensed under GPL-2.0-or-later. See LICENSE and NOTICE.
 package gopxlib

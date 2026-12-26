@@ -58,11 +58,12 @@ The `.mb` file is opened lazily, shared by a copied `Table`, and closed by
 ## Writing
 
 `WithWrite` opens the table for writing and enables the write interface.
-`Insert` appends a record and `Update` replaces one in place; `Delete` is
-validated but not implemented yet — it returns `ErrUnsupported` and
-leaves the file unchanged. BCD fields are rejected for any value on write
-because pxlib 0.6.10 stores a corrupted scale, and NULL is rejected for
-AutoInc and Bytes fields because it cannot be preserved on re-read.
+`Insert` appends a record, `Update` replaces one in place, and `Delete`
+removes one. Insert and Update reject a BCD field for any value because
+pxlib 0.6.10 stores a corrupted scale; Delete is accepted for BCD tables
+because it shifts the raw stored bytes and re-encodes nothing. NULL is
+rejected for AutoInc and Bytes fields on Insert and Update because it
+cannot be preserved on re-read.
 An explicit AutoInc value is stored as given without advancing the header
 auto-increment counter (pxlib advances it only on a NULL insert, which is
 rejected), and it is not checked for uniqueness: it may duplicate an
@@ -98,7 +99,21 @@ application stores counter+1, which may collide with it.
   because pxlib would lose the bytes after the NUL. A failed file flush
   is reported with `ErrWriteFlush` and the record stays pending until
   `Close`.
-- `Delete(index)` validates the index against `Count`.
+- `Delete(index)` removes the record at `index`: the record disappears,
+  the records after it shift one position to the left, and the count is
+  decremented by one. It takes no values and rewrites no field, so a BCD
+  table can be deleted from and the other records keep their stored
+  bytes. Deleting the only record of its data block is rejected with
+  `ErrUnsupported` before the file is touched: pxlib 0.6.10 corrupts the
+  block header in that case (addDataSize = -recordsize) and the next read
+  or insert of the block would fail. An index outside the table
+  (including any index on an empty table) fails with `ErrOutOfRange` and
+  the file is unchanged. A failed file flush is reported with
+  `ErrWriteFlush` and the delete stays pending until `Close`. The delete
+  is not a transaction: a failure in the middle of the block repack or
+  the header rewrite leaves the file in a mixed state, and the file does
+  not shrink (pxlib keeps the data block; a later insert may reuse the
+  freed space).
 
 Values are strictly typed to the field kind, the same types `Row.Get`
 returns. The values -32768 (Short) and -2147483648 (Long and AutoInc)
@@ -518,11 +533,12 @@ the path so you can inspect the result.
 ## Compatibility
 
 - Read-only access to unencrypted Paradox tables, as supported by pxlib 0.6.10.
-- Writing: `Insert` appends and `Update` replaces records for the
-  supported kinds; `Delete` is validated but reports `ErrUnsupported`
-  and leaves the file unchanged. BCD fields are rejected for any value,
-  NULL is rejected for AutoInc and Bytes fields, and a record with a
-  NULL AutoInc field cannot be updated.
+- Writing: `Insert` appends, `Update` replaces, and `Delete` removes
+  records for the supported kinds. BCD fields are rejected for any
+  Insert and Update value (pxlib 0.6.10 corrupts the BCD scale on
+  write); Delete is accepted for BCD tables because it re-encodes
+  nothing. NULL is rejected for AutoInc and Bytes fields, and a record
+  with a NULL AutoInc field cannot be updated.
 - Field types: see the table at the top of this file. Graphic, OLE, and
   formatted memo fields are reported by `Fields()` but return
   `ErrUnsupported` on read.

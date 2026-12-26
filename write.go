@@ -39,13 +39,6 @@ func (t *Table) checkWriteAccess() error {
 	return nil
 }
 
-// writeNotImplemented marks the not-implemented boundary of Delete: the
-// input is fully validated, but no pxlib write call is made, so the table
-// file is guaranteed unchanged.
-func writeNotImplemented(op string) error {
-	return fmt.Errorf("%s: writing is not implemented in this release: %w", op, ErrUnsupported)
-}
-
 // Insert appends one record to the table: one value per field in on-disk
 // order, where a nil value means NULL. The expected Go type per field
 // kind is: string for Alpha, int16 for Short, int32 for Long and AutoInc,
@@ -402,9 +395,37 @@ func (t *Table) Update(index int, changes map[string]any) error {
 	return nil
 }
 
-// Delete validates the record index. In this release the delete itself is
-// not implemented yet: a valid index is reported with ErrUnsupported and
-// the table file is left unchanged.
+// Delete removes the record at index: the record disappears and the
+// records after it shift one position to the left (the record that was at
+// index+1 is now at index), so use the new position, not the old one. The
+// record count is decremented by one.
+//
+// Unlike Insert and Update, Delete takes no values and rewrites no field:
+// pxlib shifts the raw record bytes, so a table with a BCD field can be
+// deleted from and the other records keep their exact stored bytes.
+//
+// Use errors.Is to identify errors returned by Delete:
+//   - ErrClosed when the table has been closed;
+//   - ErrReadOnly when the table was not opened with WithWrite;
+//   - ErrOutOfRange when index is outside the table (an empty table has
+//     no record 0, so Delete(0) on it fails);
+//   - ErrUnsupported when deleting would leave the record's data block
+//     empty: pxlib 0.6.10 corrupts the block header in that case
+//     (addDataSize = -recordsize), so the delete is rejected before the
+//     file is touched and the table stays fully usable;
+//   - ErrWriteFlush when the delete was accepted but could not be
+//     confirmed on disk (the file flush failed): the delete then stays
+//     pending in the table until Close writes it out, and a failed Close
+//     reports ErrCloseFlush.
+//
+// The delete is not a transaction: a failure in the middle of the block
+// repack or the header rewrite leaves the table file in a mixed state, and
+// a repeat of the call on the same file is not promised. Deleting does not
+// shrink the file: pxlib keeps the data block, and a later insert may
+// reuse the freed space (see Rows).
+//
+// A rejected delete (an index outside the table) leaves the table file
+// byte-for-byte unchanged.
 func (t *Table) Delete(index int) error {
 	if err := t.checkWriteAccess(); err != nil {
 		return fmt.Errorf("delete record %d: %w", index, err)
@@ -416,7 +437,16 @@ func (t *Table) Delete(index int) error {
 	if index < 0 || index >= count {
 		return fmt.Errorf("delete record %d of %d: %w", index, count, ErrOutOfRange)
 	}
-	return writeNotImplemented(fmt.Sprintf("delete record %d", index))
+	if err := t.t.DeleteRecord(index); err != nil {
+		if errors.Is(err, native.ErrDeleteFlush) {
+			// The record is gone in pxlib's view but not durable yet;
+			// keep the reason and expose the flush sentinel for
+			// errors.Is.
+			return fmt.Errorf("delete record %d: %w: %s", index, ErrWriteFlush, err)
+		}
+		return fmt.Errorf("delete record %d: %w", index, err)
+	}
+	return nil
 }
 
 // The supported write range mirrors the read range of this release:

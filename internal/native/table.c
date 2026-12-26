@@ -1077,6 +1077,98 @@ int gpx_table_update(const gpx_table *t, const gpx_in_value *vals, int n, int re
     return 0;
 }
 
+int gpx_table_delete(const gpx_table *t, int recno) {
+    if (!t || !t->doc || !t->doc->px_head)
+        return -1;
+    const pxhead_t *h = t->doc->px_head;
+    // Writing is only supported for the verified non-indexed layout.
+    if (gpx_table_write_recordsize(t) <= 0)
+        return -1;
+    if (recno < 0 || recno >= h->px_numrecords) {
+        snprintf(((gpx_table *)t)->message, sizeof(((gpx_table *)t)->message),
+                 "record %d is out of range (%d records)", recno, h->px_numrecords);
+        return -1;
+    }
+    // pxlib 0.6.10 defect, found by the single-record acceptance case:
+    // px_delete_data_from_block (pxb_px_head.c) decrements the block's
+    // record count before multiplying it into addDataSize, so deleting
+    // the only record of a block stores addDataSize = -recordsize
+    // (0xFFFC). PX_delete_record (pxb_paradox.c:2395) treats the returned
+    // remaining count of 0 as success (ret >= 0) and rewrites the file
+    // header, leaving the block header corrupt: the next read or insert
+    // of that block fails ("...stored in index (0) is unequal to ... block
+    // header (16384)"). Reject before the file is touched.
+    {
+        // TDataBlock is pxlib's private 6-byte data-block header
+        // (nextBlock + prevBlock + addDataSize, pxb_fileformat.h); the
+        // capacity formula is the one pxlib itself uses
+        // (px_delete_data_from_block, px_find_slot).
+        long cap = ((long)h->px_maxtablesize * 0x400 - 6) / h->px_recordsize;
+        if (cap <= 0) {
+            snprintf(((gpx_table *)t)->message, sizeof(((gpx_table *)t)->message),
+                     "the table layout does not hold records");
+            return -1;
+        }
+        long blockfirst = (long)(recno / cap) * cap;
+        long blocklast = blockfirst + cap;
+        if (h->px_numrecords < blocklast)
+            blocklast = h->px_numrecords;
+        if (blocklast - blockfirst <= 1) {
+            snprintf(((gpx_table *)t)->message, sizeof(((gpx_table *)t)->message),
+                     "deleting the only record of its data block corrupts the block header in pxlib 0.6.10 (addDataSize = -recordsize), so it is rejected");
+            return GPX_ERR_LAST_RECORD_IN_BLOCK;
+        }
+    }
+    // PX_delete_record reports a failure only through the error handler
+    // (px_error) and returns the remaining record count of the block
+    // (>= 1) on success: px_delete_data_from_block removes the record,
+    // shifts the later records of the block over it, and rewrites the
+    // block header; only then are px_numrecords decremented and the file
+    // header rewritten with one put_px_head call (pxb_paradox.c:2395).
+    // No value is re-encoded, so a BCD table is a valid delete target
+    // (unlike gpx_table_update, there is no BCD gate here).
+    gpx_table *tt = (gpx_table *)t;
+    fresh_error_state(tt);
+    int ret = PX_delete_record(t->doc, recno);
+    if (ret < 0) {
+        if (!tt->message[0])
+            snprintf(tt->message, sizeof tt->message, "pxlib rejected the delete of record %d", recno);
+        return -1;
+    }
+    if (tt->pxerrors > 0) {
+        // A pxlib failure during the delete (for example, the file-header
+        // write of put_px_head, which PX_delete_record does not check)
+        // arrives here with a non-negative return. Report a persistence
+        // failure instead of a false success; the pxlib reason is in
+        // t->message, and the file may be left in a mixed state.
+        if (!tt->message[0])
+            snprintf(tt->message, sizeof tt->message, "pxlib reported an error during the delete");
+        return GPX_DELETE_NOT_PERSISTED;
+    }
+    // pxlib keeps the last data block in a one-block memory cache and
+    // reaches the file only through it: the repacked block and the
+    // rewritten file header sit in the cache until a flush (the insert
+    // and the update carry the same requirement).
+    if (flush_inserted_block(tt) != 0) {
+        snprintf(tt->message, sizeof tt->message,
+                 "record %d was deleted, but writing the cached block to the file failed (errno %d)",
+                 recno, errno);
+        return GPX_DELETE_NOT_PERSISTED;
+    }
+    // The block write still sits in the stdio buffer, which an
+    // independent reader cannot see; flush this table's own stream first.
+    if (fflush(tt->fp) != 0) {
+        snprintf(tt->message, sizeof tt->message,
+                 "record %d was deleted, but flushing the file failed (errno %d)",
+                 recno, errno);
+        return GPX_DELETE_NOT_PERSISTED;
+    }
+    // No fstat here: a delete does not change the file size (pxlib never
+    // releases the data block), so the opened_size captured at open stays
+    // valid for the read path.
+    return 0;
+}
+
 unsigned char *gpx_in_alloc(int len) {
     if (len < 0)
         return NULL;

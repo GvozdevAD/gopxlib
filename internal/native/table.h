@@ -32,6 +32,12 @@ typedef struct gpx_field {
 // the generated value), so the stored NULL and the header counter cannot
 // be preserved. gpx_table_message explains the reason.
 #define GPX_ERR_AUTOINC_NULL 8
+// Returned by gpx_table_delete when the delete would leave the record's
+// data block empty: pxlib 0.6.10 px_delete_data_from_block (pxb_px_head.c)
+// stores addDataSize = -recordsize in that case, corrupting the block
+// header so that the next read or insert of the block fails. The delete
+// is rejected before touching the file.
+#define GPX_ERR_LAST_RECORD_IN_BLOCK 9
 
 // Returned by gpx_table_insert when pxlib accepted the record but the file
 // could not be flushed or sized, or when pxlib reported an error during
@@ -46,6 +52,14 @@ typedef struct gpx_field {
 // was written into pxlib's cache; gpx_table_close makes one final checked
 // attempt to write it out (see gpx_table_close).
 #define GPX_UPDATE_NOT_PERSISTED (-3)
+
+// Returned by gpx_table_delete when pxlib accepted the deletion (the
+// record was removed from its block, the later records were shifted, and
+// the file header was rewritten in pxlib's memory) but the cached block
+// or the stream could not be flushed to the file. The change stays pending
+// in pxlib's cache; gpx_table_close makes one final checked attempt to
+// write it out (see gpx_table_close).
+#define GPX_DELETE_NOT_PERSISTED (-4)
 
 // gpx_table_open allocates the table. It returns NULL only when memory is
 // unavailable; otherwise check gpx_table_status() before using the table.
@@ -212,6 +226,25 @@ int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n);
  * The pxval_t array and all value copies are allocated and released by
  * this function. */
 int gpx_table_update(const gpx_table *t, const gpx_in_value *vals, int n, int recno);
+
+/* Deletes record recno: pxlib removes the record from its data block,
+ * shifts the records after it to its position, and rewrites the file
+ * header with the decremented record count (put_px_head, only when the
+ * block step succeeded). The data block is never released, so the file
+ * size does not change and the freed space stays usable for a later
+ * insert.
+ *
+ * Returns 0 on success, GPX_DELETE_NOT_PERSISTED when the deletion was
+ * accepted but could not be flushed to the file, GPX_ERR_LAST_RECORD_IN_BLOCK
+ * when the deletion would leave the record's data block empty (pxlib 0.6.10
+ * corrupts the block header in that case, so the delete is rejected
+ * before the file is touched), or -1 when pxlib rejected the deletion
+ * (for example, the record is out of range);
+ * gpx_table_message explains the reason and gpx_table_status stays GPX_OK.
+ * The deletion is not a transaction: if the block repack or the header
+ * rewrite fails halfway, the file may be left in a mixed state, and a
+ * repeat of the call on the same file is not promised. */
+int gpx_table_delete(const gpx_table *t, int recno);
 
 /* gpx_table_close releases exactly the resources allocated for t and makes
  * one final checked attempt to write out a pending record: a cached block

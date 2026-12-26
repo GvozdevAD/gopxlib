@@ -50,6 +50,11 @@ var (
 	// until Close writes it out.
 	ErrUpdateFlush = errors.New("the updated record could not be written to the file")
 
+	// ErrDeleteFlush is returned by DeleteRecord when pxlib accepted the
+	// deletion but the file could not be flushed; the deletion stays
+	// pending until Close writes it out.
+	ErrDeleteFlush = errors.New("the deleted record could not be written to the file")
+
 	// ErrCloseFlush is returned by Close when a pending record could not be
 	// written to the file at close time.
 	ErrCloseFlush = errors.New("the pending record could not be written to the file at close")

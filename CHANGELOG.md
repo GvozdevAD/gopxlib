@@ -9,6 +9,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- `Table.Delete(index)` removes one record through pxlib
+  `PX_delete_record`: the record disappears, the records after it shift
+  one position to the left, and the count is decremented by one. It takes
+  no values and re-encodes nothing, so a table with a BCD field can be
+  deleted from and the other records keep their stored bytes (unlike
+  Insert and Update, which reject a BCD field). An index outside the
+  table fails with an error satisfying errors.Is for ErrOutOfRange and
+  the file is left byte-for-byte unchanged. Deleting the only record of
+  its data block is rejected with an error satisfying errors.Is for
+  ErrUnsupported before the file is touched: pxlib 0.6.10 would corrupt
+  the block header in that case (addDataSize = -recordsize) and the next
+  read or insert of the block would fail. A failed file flush is
+  reported with an error satisfying errors.Is for ErrWriteFlush and the
+  delete stays pending until Close writes it out (a failed Close reports
+  ErrCloseFlush). The delete is not a transaction: a failure in the
+  middle of the block repack or the header rewrite leaves the file in a
+  mixed state, and the file does not shrink — pxlib keeps the data block
+  and a later insert may reuse the freed space.
 - `Table.Update(index, changes)` replaces one record in place through
   pxlib `PX_update_record`: the named fields are rewritten and every
   other field of the record, and every other record, keeps its stored
@@ -93,7 +111,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `TestAmountsBCDOddScale`.
 - `WithWrite` no longer reports every validated record as
   `ErrUnsupported`; Insert appends and Update replaces records for the
-  supported kinds. Delete remains not implemented in this release.
+  supported kinds.
 
 - The pxlib 0.6.10 C sources are bundled with the module: a plain
   `go build` compiles and links them, so no Make, CMake, pxlib archive,

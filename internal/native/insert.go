@@ -252,6 +252,60 @@ func (t *Table) UpdateRecord(recno int, vals []InsertValue) error {
 	return nil
 }
 
+// DeleteRecord removes the record at recno: the record disappears, the
+// records after it shift to its position, and the record count is
+// decremented. There is no transaction: a failure of the block repack or
+// the header rewrite in the middle leaves the table file in a mixed
+// state, and a repeat of the call on the same file is not promised. The
+// file does not shrink: pxlib keeps the data block, and a later insert
+// may reuse the freed space.
+//
+// DeleteRecord returns ErrClosed once the table has been closed.
+func (t *Table) DeleteRecord(recno int) error {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return fmt.Errorf("delete record %d: %w", recno, ErrClosed)
+	}
+	op := fmt.Sprintf("delete record %d", recno)
+	pxMu.Lock()
+	rc := C.gpx_table_delete(t.c, C.int(recno))
+	var msg string
+	if rc != 0 {
+		msg = C.GoString(C.gpx_table_message(t.c))
+	}
+	pxMu.Unlock()
+	if rc != 0 {
+		t.mu.Unlock()
+		if rc == C.int(C.GPX_DELETE_NOT_PERSISTED) {
+			// pxlib accepted the delete; only persistence failed, so it
+			// stays pending until Close. A sentinel lets the caller tell
+			// this apart from a rejected call.
+			if msg != "" {
+				return fmt.Errorf("%s: %w: %s", op, ErrDeleteFlush, msg)
+			}
+			return fmt.Errorf("%s: %w", op, ErrDeleteFlush)
+		}
+		if rc == C.GPX_ERR_LAST_RECORD_IN_BLOCK {
+			// The delete would leave the record's data block empty, which
+			// pxlib 0.6.10 corrupts; the file was not touched.
+			if msg != "" {
+				return fmt.Errorf("%s: %w: %s", op, ErrUnsupported, msg)
+			}
+			return fmt.Errorf("%s: %w", op, ErrUnsupported)
+		}
+		if msg != "" {
+			return fmt.Errorf("%s: %s", op, msg)
+		}
+		return fmt.Errorf("%s: pxlib rejected the call", op)
+	}
+	// The delete is durable in pxlib's view; mark the table as modified so
+	// an in-progress iteration can notice. t.mu is still held.
+	t.generation++
+	t.mu.Unlock()
+	return nil
+}
+
 // Generation reports the modification counter: it changes after every
 // successful write and is stable for a read-only table. Iteration compares
 // it to detect a table modified while it is running.

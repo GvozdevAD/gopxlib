@@ -79,9 +79,10 @@ func WithBlobFile(path string) Option {
 // Reading works as usual.
 //
 // Insert writes records for the supported kinds (BCD fields are rejected
-// for any value; see Insert). Update and Delete are not implemented in
-// this release yet: a validated request is reported with ErrUnsupported
-// and the file stays unchanged.
+// for any value; see Insert). Update replaces a record in place (a table
+// with a BCD field rejects it; see Update), and Delete removes one: a
+// delete never re-encodes a stored field, so it is accepted for every kind
+// this release takes, BCD included (see their documentation).
 func WithWrite() Option {
 	return func(c *openConfig) { c.write = true }
 }
