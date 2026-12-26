@@ -636,6 +636,9 @@ int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
         }
         pxfield_t *f = PX_get_field(doc, i);
         int ok = 0;
+        // textlen/byteslen are int lengths set from Go len() by the public
+        // bridge, so they are never negative; the guards below are
+        // defensive for direct C callers and do not gate the Go API.
         switch (in->kind) {
         case GPX_IN_KIND_INT:
             if (f && (f->px_ftype == pxfShort || f->px_ftype == pxfLong ||
