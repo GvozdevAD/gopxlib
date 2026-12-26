@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
 ### Added
 
 - `Table.Delete(index)` removes one record through pxlib
@@ -184,4 +186,5 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The `pxprobe` command for inspecting tables from the terminal.
 
 [Unreleased]: https://github.com/GvozdevAD/gopxlib/commits/develop/
+[0.2.0]: https://github.com/GvozdevAD/gopxlib/releases/tag/v0.2.0
 [0.1.0]: https://github.com/GvozdevAD/gopxlib/releases/tag/v0.1.0
