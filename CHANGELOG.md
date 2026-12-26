@@ -25,6 +25,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Aligned the package documentation with the actual API: it now covers
+  writing (Insert with WithWrite), the encoding and BLOB options,
+  Metadata and Row.Get, and notes that Update and Delete validate their
+  arguments but return ErrUnsupported in this release. No behavior
+  change.
+
 - Documented the unmapped positions of the supported code pages: CP850
   and CP866 map every byte, Windows-1251 leaves byte 0x98 unmapped, and
   Windows-1252 leaves bytes 0x81, 0x8D, 0x8F, 0x90, and 0x9D unmapped.
