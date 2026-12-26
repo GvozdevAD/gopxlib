@@ -81,7 +81,10 @@ application stores counter+1, which may collide with it.
   methods return `ErrClosed`, including on read-only copies.
 - `Insert(values...)` takes exactly one value per field in on-disk order;
   `nil` means NULL. Omitting or adding values is an error — there are no
-  hidden defaults.
+  hidden defaults. The returned record number locates the new record:
+  pxlib reuses the first free slot it finds in file order, so it is not
+  necessarily the previous `Count()-1`, and the records after a reused
+  slot shift by one.
 - `Update(index, changes)` takes only the changed fields; `nil` sets NULL
   and a field without a key keeps its stored value. Unknown names and an
   empty change set are errors.

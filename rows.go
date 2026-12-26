@@ -10,6 +10,13 @@ import (
 // Every iteration starts at record 0, so the returned function may be
 // ranged over repeatedly and shared between independent iterators.
 //
+// A record inserted through the same Table may appear at a position pxlib
+// chose by slot search, not necessarily the previous last index: pxlib
+// reuses the first free slot it finds in file order (see Insert), so after
+// an insert the new record may be at an index lower than the old count and
+// the records after it shift by one. Locate inserted records by the number
+// Insert returns, not by Count()-1.
+//
 // Each yielded Row is an independent snapshot: it stays readable after the
 // iteration ends, after further iterations, and after Table.Close.
 //

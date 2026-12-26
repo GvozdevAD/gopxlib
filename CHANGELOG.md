@@ -25,6 +25,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Documented the insert position: pxlib picks the first free slot it finds
+  in file order, so the returned record number, not Count()-1, locates the
+  new record, and the records after a reused slot shift by one. Pinned by
+  a regression test.
 - Documented the Paradox integer encoding: the sign is stored in the top
   bit of the first byte, so the representable range is -32767..32767
   (Short) and -2147483647..2147483647 (Long and AutoInc). The most

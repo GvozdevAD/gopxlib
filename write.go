@@ -74,7 +74,7 @@ func writeNotImplemented(op string) error {
 //
 // Insert returns the record number pxlib assigned. It is not necessarily
 // the previous record count: pxlib may reuse a free position, so use the
-// returned number, not Count()-1. A record that does not fit is rejected
+// returned number, not Count()-1 (see Rows). A record that does not fit is rejected
 // with ErrInvalidValue (or ErrUndecodable for an unmapped text rune)
 // before any file is modified. If the inserted record cannot be confirmed
 // on disk (file flush or size check fails), the call returns an error that

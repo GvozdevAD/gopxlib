@@ -207,6 +207,154 @@ func TestInsertNullFieldsRoundTrip(t *testing.T) {
 	}
 }
 
+// pxlib chooses the insert position by slot search over the data blocks
+// in file order: it reuses the first free slot it finds, not the end of
+// the table. This test builds exactly that state the way an external tool
+// could leave it: after 100 inserts into people.db (103 records, block 1
+// full) the block 1 addDataSize and the header count are shrunk so two
+// slots in the early block are free. The next Insert must land in that
+// free slot (a position below the old count), and the records after it
+// must shift by one instead of being lost. A mutation "always append at
+// the end" would return the old count and fail the position check.
+func TestInsertReusesFreeSlotInEarlierBlock(t *testing.T) {
+	tbl, p := openWriteCopy(t, "people.db")
+	const inserts = 100
+	const base = int32(1000)
+	for i := range inserts {
+		id := base + int32(i)
+		if _, err := tbl.Insert(id, fmt.Sprintf("rec%03d", i)); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	src := readFile(t, p)
+	// people.db layout: a 0x800-byte header, then 2048-byte data blocks
+	// each led by a 6-byte block header (nextBlock, prevBlock,
+	// addDataSize, all little-endian 16-bit). The record size is 20, so
+	// a block holds 102 records and a block with k records stores
+	// addDataSize (k-1)*20.
+	const (
+		headerCount = 6 // main header record count (LE32)
+		block1Size  = 0x804
+		block2Size  = 0x1004
+	)
+	if got := readLE32(src, headerCount); got != 103 {
+		t.Fatalf("anchor: header count = %d, want 103 (fixture layout changed)", got)
+	}
+	if got := readLE16(src, block1Size); got != 101*20 {
+		t.Fatalf("anchor: block 1 addDataSize = %d, want %d (102 records)", got, 101*20)
+	}
+	if got := readLE16(src, block2Size); got != 0 {
+		t.Fatalf("anchor: block 2 addDataSize = %d, want 0 (1 record)", got)
+	}
+
+	// Free the two last slots of block 1 (records rec097 and rec098 are
+	// logically removed, as after external tool operations) and retally
+	// the header: 100 + 1 = 101 records.
+	patchLE16(src, block1Size, 99*20)
+	patchLE32(src, headerCount, 101)
+	if err := os.WriteFile(p, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const oldCount = 101
+
+	tbl, err := gopxlib.Open(p, gopxlib.WithWrite())
+	if err != nil {
+		t.Fatalf("reopen with WithWrite: %v", err)
+	}
+	if count, err := tbl.Count(); err != nil || count != oldCount {
+		t.Fatalf("count after patch: got %d, %v; want %d", count, err, oldCount)
+	}
+	// The block 2 record keeps its logical position.
+	if id, _ := getRow(t, tbl, oldCount-1).Get("ID"); id != base+int32(inserts-1) {
+		t.Fatalf("record %d: got %v, want %d", oldCount-1, id, base+int32(inserts-1))
+	}
+
+	// The insert must reuse the free slot in the early block: its position
+	// is below the old count ("append at the end" would return oldCount).
+	pos, err := tbl.Insert(int32(2000), "REUSE")
+	if err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if pos < 0 || pos >= oldCount {
+		t.Fatalf("insert position: got %d, want a free-slot position below the old count %d", pos, oldCount)
+	}
+	// The inserted record is at pos; the block 2 record shifts by one.
+	row := getRow(t, tbl, pos)
+	if id, _ := row.Get("ID"); id != int32(2000) {
+		t.Fatalf("record %d: got %v, want 2000", pos, id)
+	}
+	if name, _ := row.Get("NAME"); name != "REUSE" {
+		t.Fatalf("record %d NAME: got %v, want REUSE", pos, name)
+	}
+	if id, _ := getRow(t, tbl, pos+1).Get("ID"); id != base+int32(inserts-1) {
+		t.Fatalf("record %d: got %v, want the shifted record %d", pos+1, id, base+int32(inserts-1))
+	}
+	// The records before pos are untouched.
+	if id, _ := getRow(t, tbl, 0).Get("ID"); id != int32(13) {
+		t.Fatalf("record 0: want 13, got %v", id)
+	}
+	if id, _ := getRow(t, tbl, pos-1).Get("ID"); id != int32(base+int32(inserts-4)) {
+		t.Fatalf("record %d: want %d, got %v", pos-1, base+int32(inserts-4), id)
+	}
+	if count, err := tbl.Count(); err != nil || count != oldCount+1 {
+		t.Fatalf("count after insert: got %d, %v; want %d", count, err, oldCount+1)
+	}
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// Reopened read-only, the table is consistent and fully readable.
+	ro, err := gopxlib.Open(p)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer ro.Close()
+	count, err := ro.Count()
+	if err != nil || count != oldCount+1 {
+		t.Fatalf("reopened count: got %d, %v; want %d", count, err, oldCount+1)
+	}
+	seen := make(map[int32]int, count)
+	for i := range count {
+		row, err := ro.Read(i)
+		if err != nil {
+			t.Fatalf("reopened read %d: %v", i, err)
+		}
+		id, _ := row.Get("ID")
+		seen[id.(int32)]++
+		if i == pos && id != int32(2000) {
+			t.Fatalf("reopened record %d: got %v, want 2000", i, id)
+		}
+	}
+	for _, want := range []int32{13, 87, 50, 2000, base + int32(inserts-1)} {
+		if seen[want] != 1 {
+			t.Fatalf("reopened: id %d appears %d times, want 1", want, seen[want])
+		}
+	}
+	for i := range inserts - 3 { // rec000..rec096 survived in block 1
+		id := base + int32(i)
+		if seen[id] != 1 {
+			t.Fatalf("reopened: inserted id %d appears %d times, want 1", id, seen[id])
+		}
+	}
+}
+
+func readLE16(b []byte, off int) int {
+	return int(b[off]) | int(b[off+1])<<8
+}
+
+func readLE32(b []byte, off int) uint32 {
+	return uint32(b[off]) | uint32(b[off+1])<<8 | uint32(b[off+2])<<16 | uint32(b[off+3])<<24
+}
+
+func patchLE16(b []byte, off int, v int) {
+	b[off] = byte(v)
+	b[off+1] = byte(v >> 8)
+}
+
 // A patched copy of numbers.db: the last field (Number, 8 bytes) becomes a
 // Bytes field of the same width, so the write gate accepts it.
 func bytesFieldTable(t *testing.T) (*gopxlib.Table, string) {
