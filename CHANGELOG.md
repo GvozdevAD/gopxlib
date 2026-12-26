@@ -67,6 +67,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   not enforced unique, and a NULL AutoInc insert by another pxlib-based
   application stores counter+1, which may collide with an explicitly
   stored value. Pinned by a regression test.
+- Documented the BCD NULL convention: a BCD field whose first byte is zero
+  reads as NULL (pxlib 0.6.10 checks only the first byte), so a stored
+  negative zero at scale 0 reads as NULL while the same value at scale > 0
+  reads as "-0.000…". Documented on `Row.Get` and in the README. No behavior
+  change; the behavior is pinned by `TestAmountsBCDNullMarker` and
+  `TestAmountsBCDOddScale`.
 - `WithWrite` no longer reports every validated record as
   `ErrUnsupported`; Insert writes the supported kinds. Update and Delete
   remain not implemented in this release.

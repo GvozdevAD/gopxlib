@@ -231,7 +231,9 @@ containing `false` returns `(false, true)`, while a NULL field returns
 Currency preserves the stored double. Some decimal amounts cannot be
 represented exactly as `float64`. BCD preserves decimal digits and trailing
 zeros. For example, zero at scale 4 is `"0.0000"`, and 42 at scale 0 is
-`"42"`.
+`"42"`. A BCD field whose first byte is zero reads as NULL (pxlib 0.6.10
+checks only the first byte); a stored negative zero at scale 0 therefore
+reads as NULL, while the same value at scale > 0 reads as `"-0.000…"`.
 
 For Bytes, each call to `Get` returns an independent copy of the entire
 fixed-width field, including leading and trailing zeros. An all-zero field

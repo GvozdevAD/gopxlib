@@ -53,6 +53,13 @@ type rowValue struct {
 // UTC; a Time field returns a time.Duration measured from midnight; a
 // Timestamp field returns a time.Time in UTC with millisecond precision.
 //
+// A BCD field whose first byte is zero is NULL, regardless of the remaining
+// 16 bytes: pxlib 0.6.10 checks only that byte. A stored negative zero at
+// scale 0 therefore has first byte 0x00 and reads as NULL, while the same
+// value at scale > 0 reads as "-0.000…" (sign minus, all digits zero).
+// gopxlib never writes BCD fields (Insert rejects them), so this only
+// affects files written by other tools.
+//
 // A Memo returns a UTF-8 string decoded using the table's data encoding.
 // Its length includes embedded NULs, line breaks and trailing spaces.
 // A BLOB returns a fresh []byte on each call. A zero-length Memo or BLOB
