@@ -307,7 +307,12 @@ An unsupported encoding name returns `ErrUnknownEncoding`. If the header
 code page is unknown, only ASCII is accepted unless you supply an encoding.
 An unmapped byte in a field name makes `Open` return `ErrUndecodable`.
 An unmapped byte in a value makes `Read` return the same error.
-Use `errors.Is` to check wrapped errors.
+The pages differ in completeness: CP850 and CP866 map every byte, while
+Windows-1251 leaves byte 0x98 and Windows-1252 leaves bytes 0x81, 0x8D,
+0x8F, 0x90, and 0x9D unmapped. Such a byte makes `Open`/`Read` return
+`ErrUndecodable` (an error, never a replacement), and the suggested
+replacement rune U+FFFD cannot be written with `Insert` on any supported
+page. Use `errors.Is` to check wrapped errors.
 
 ## Use gopxlib in another Go module
 
@@ -338,6 +343,16 @@ builds:
 build with a clear configuration error before linking. The `px_make` tag
 means "the include and library paths come from the environment" (Make or
 `CGO_*FLAGS`) instead of the development fallbacks in a gopxlib checkout.
+
+With an external pxlib the library code runs inside your process: gopxlib
+calls `PX_boot` on the first `Open` in the process and `PX_shutdown` when
+the last table is closed — pxlib's documented boot/shutdown pair. In pxlib
+0.6.10 `PX_shutdown` is an empty function, so closing your last gopxlib
+table does not disturb pxlib documents the host application opens in
+parallel. If your pxlib was built with NLS enabled (typical for
+distribution builds), `PX_boot` additionally calls `setlocale(LC_ALL, "")`
+on first use — a process-wide C locale change shared with the host
+application. The bundled pxlib is built without NLS and has no such effect.
 
 ### External pxlib (prepared library)
 

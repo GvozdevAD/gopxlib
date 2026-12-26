@@ -25,6 +25,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Documented the unmapped positions of the supported code pages: CP850
+  and CP866 map every byte, Windows-1251 leaves byte 0x98 unmapped, and
+  Windows-1252 leaves bytes 0x81, 0x8D, 0x8F, 0x90, and 0x9D unmapped.
+  Such a byte is reported as ErrUndecodable (never replaced), and U+FFFD
+  cannot be written with Insert on any supported page. Pinned by a
+  regression test. No behavior change.
+
+- Documented the process-wide behavior of an external pxlib build: gopxlib
+  calls `PX_boot` on the first `Open` in the process and `PX_shutdown` when
+  the last table is closed (pxlib's documented pair). In pxlib 0.6.10
+  `PX_shutdown` is empty, so a host using pxlib in parallel is not
+  disturbed; an NLS-enabled pxlib may change the process-wide C locale via
+  `PX_boot`. No behavior change.
+
 - Documented the insert position: pxlib picks the first free slot it finds
   in file order, so the returned record number, not Count()-1, locates the
   new record, and the records after a reused slot shift by one. Pinned by

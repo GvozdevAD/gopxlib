@@ -33,6 +33,14 @@ type openConfig struct {
 // Windows-1251, and Windows-1252 (aliases: "850", "ibm850", "866",
 // "ibm866", "1251", "1252", "windows-1251", "windows-1252").
 //
+// The pages differ in completeness: CP850 and CP866 map every byte
+// 0x80-0xFF. Windows-1251 leaves one position unmapped (0x98);
+// Windows-1252 leaves five (0x81, 0x8D, 0x8F, 0x90, 0x9D). A byte at an
+// unmapped position is an error, not a replacement: Read reports
+// ErrUndecodable, and a string containing U+FFFD (the rune those bytes
+// would suggest) is rejected by Insert, because none of the supported
+// pages can encode it back.
+//
 // An explicit option wins over the code page stored in the table header.
 // An unknown name makes Open fail with ErrUnknownEncoding.
 func WithEncoding(name string) Option {
