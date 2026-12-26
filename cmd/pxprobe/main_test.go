@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -209,8 +210,11 @@ func TestParseFieldValue(t *testing.T) {
 		{gopxlib.KindBytes, "00ff01", []byte{0, 255, 1}},
 		{gopxlib.KindDate, "2000-02-29", time.Date(2000, 2, 29, 0, 0, 0, 0, time.UTC)},
 		{gopxlib.KindTime, "12:34:56.789", 12*time.Hour + 34*time.Minute + 56*time.Second + 789*time.Millisecond},
+		{gopxlib.KindTime, "12:34:56.5", 12*time.Hour + 34*time.Minute + 56*time.Second + 500*time.Millisecond},
+		{gopxlib.KindTime, "12:34:56.55", 12*time.Hour + 34*time.Minute + 56*time.Second + 550*time.Millisecond},
 		{gopxlib.KindTime, "00:00:00", time.Duration(0)},
 		{gopxlib.KindTimestamp, "2000-02-29 12:34:56.789", time.Date(2000, 2, 29, 12, 34, 56, 789000000, time.UTC)},
+		{gopxlib.KindTimestamp, "2000-02-29 12:34:56.5", time.Date(2000, 2, 29, 12, 34, 56, 500000000, time.UTC)},
 	} {
 		got, err := parseFieldValue(gopxlib.Field{Kind: tc.kind}, tc.line)
 		if err != nil {
@@ -225,6 +229,35 @@ func TestParseFieldValue(t *testing.T) {
 		if _, err := parseFieldValue(gopxlib.Field{Kind: gopxlib.KindShort}, line); err == nil && line != "" {
 			t.Errorf("int16 %q: accepted, want an error", line)
 		}
+	}
+	// Four fractional digits stay rejected: no layout covers them.
+	for _, tc := range []struct {
+		kind gopxlib.Kind
+		line string
+	}{
+		{gopxlib.KindTime, "12:34:56.5555"},
+		{gopxlib.KindTimestamp, "2000-02-29 12:34:56.5555"},
+	} {
+		if _, err := parseFieldValue(gopxlib.Field{Kind: tc.kind}, tc.line); err == nil {
+			t.Errorf("%s %q: accepted, want an error", tc.kind, tc.line)
+		}
+	}
+}
+
+func TestPromptFieldEOFPartial(t *testing.T) {
+	f := gopxlib.Field{Name: "TIME", Kind: gopxlib.KindTime}
+	var out strings.Builder
+	line, ok := promptField(&out, bufio.NewReader(strings.NewReader("123")), f)
+	if !ok || line != "123" {
+		t.Fatalf("partial input at EOF = (%q, %v), want (\"123\", true)", line, ok)
+	}
+	if !strings.Contains(out.String(), "(EOF: using the partial line as the answer)") {
+		t.Fatalf("output %q does not mark the partial EOF line", out.String())
+	}
+	out.Reset()
+	line, ok = promptField(&out, bufio.NewReader(strings.NewReader("")), f)
+	if ok || line != "" {
+		t.Fatalf("empty input at EOF = (%q, %v), want (\"\", false)", line, ok)
 	}
 }
 

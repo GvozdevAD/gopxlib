@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -37,7 +38,7 @@ func runInsert(path string, in io.Reader) error {
 	values := make([]any, len(fields))
 	br := bufio.NewReader(in)
 	for i, f := range fields {
-		line, ok := promptField(br, f)
+		line, ok := promptField(os.Stdout, br, f)
 		if !ok {
 			fmt.Println("aborted before the write; table unchanged")
 			return nil
@@ -77,15 +78,21 @@ func insertFailureError(err error) error {
 }
 
 // promptField prints the prompt for one field and reads one input line.
-// It reports !ok on end-of-input (Ctrl-D / EOF) without an error.
-func promptField(br *bufio.Reader, f gopxlib.Field) (string, bool) {
-	if _, err := fmt.Printf("%s [%s] (%s)> ", f.Name, f.Kind, fieldHint(f)); err != nil {
+// It reports !ok on end-of-input (Ctrl-D / EOF) without an answer. A
+// non-empty line at EOF is still accepted, keeping scripts that pipe
+// "...last-value" without a trailing newline working, but the marker is
+// printed so the input is visibly unfinished.
+func promptField(out io.Writer, br *bufio.Reader, f gopxlib.Field) (string, bool) {
+	if _, err := fmt.Fprintf(out, "%s [%s] (%s)> ", f.Name, f.Kind, fieldHint(f)); err != nil {
 		return "", false
 	}
 	line, err := br.ReadString('\n')
 	if err != nil && len(line) == 0 {
-		fmt.Println()
+		fmt.Fprintln(out)
 		return "", false
+	}
+	if err != nil {
+		fmt.Fprintln(out, "(EOF: using the partial line as the answer)")
 	}
 	return strings.TrimSpace(line), true
 }
@@ -112,9 +119,9 @@ func fieldHint(f gopxlib.Field) string {
 	case gopxlib.KindDate:
 		return "YYYY-MM-DD, empty = NULL"
 	case gopxlib.KindTime:
-		return "HH:MM:SS[.mmm]"
+		return "HH:MM:SS[.fff], 1-3 digits after the point"
 	case gopxlib.KindTimestamp:
-		return "YYYY-MM-DD HH:MM:SS[.mmm], UTC"
+		return "YYYY-MM-DD HH:MM:SS[.fff], 1-3 digits after the point, UTC"
 	default:
 		return "unsupported for input"
 	}
@@ -171,24 +178,46 @@ func parseFieldValue(f gopxlib.Field, line string) (any, error) {
 		}
 		return d, nil
 	case gopxlib.KindTime:
-		for _, layout := range []string{"15:04:05.000", "15:04:05"} {
-			d, err := time.Parse(layout, line)
-			if err == nil {
-				ms := time.Duration(d.Hour())*time.Hour + time.Duration(d.Minute())*time.Minute +
-					time.Duration(d.Second())*time.Second + time.Duration(d.Nanosecond())
-				return ms, nil
-			}
+		if err := checkFraction(line); err != nil {
+			return nil, fmt.Errorf("want HH:MM:SS[.fff], 1-3 digits after the point, got %q", line)
 		}
-		return nil, fmt.Errorf("want HH:MM:SS[.mmm], got %q", line)
+		d, err := time.Parse("15:04:05", line)
+		if err != nil {
+			return nil, fmt.Errorf("want HH:MM:SS[.fff], 1-3 digits after the point, got %q", line)
+		}
+		ms := time.Duration(d.Hour())*time.Hour + time.Duration(d.Minute())*time.Minute +
+			time.Duration(d.Second())*time.Second + time.Duration(d.Nanosecond())
+		return ms, nil
 	case gopxlib.KindTimestamp:
-		for _, layout := range []string{"2006-01-02 15:04:05.000", "2006-01-02 15:04:05"} {
-			d, err := time.Parse(layout, line)
-			if err == nil {
-				return d, nil
-			}
+		if err := checkFraction(line); err != nil {
+			return nil, fmt.Errorf("want YYYY-MM-DD HH:MM:SS[.fff], 1-3 digits after the point, got %q", line)
 		}
-		return nil, fmt.Errorf("want YYYY-MM-DD HH:MM:SS[.mmm], got %q", line)
+		d, err := time.Parse("2006-01-02 15:04:05", line)
+		if err != nil {
+			return nil, fmt.Errorf("want YYYY-MM-DD HH:MM:SS[.fff], 1-3 digits after the point, got %q", line)
+		}
+		return d, nil
 	default:
 		return nil, fmt.Errorf("field kind %s is not writable", f.Kind)
 	}
+}
+
+// checkFraction accepts an optional fractional part of 1-3 decimal digits.
+// time.Parse alone cannot be relied on here: a layout without a fraction
+// silently accepts a fractional input of any length, truncating the value.
+func checkFraction(line string) error {
+	i := strings.LastIndexByte(line, '.')
+	if i < 0 {
+		return nil
+	}
+	frac := line[i+1:]
+	if len(frac) == 0 || len(frac) > 3 {
+		return fmt.Errorf("bad fractional digits")
+	}
+	for _, c := range frac {
+		if c < '0' || c > '9' {
+			return fmt.Errorf("non-digit in fraction")
+		}
+	}
+	return nil
 }

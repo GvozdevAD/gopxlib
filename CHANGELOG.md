@@ -87,6 +87,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- `pxprobe insert` now accepts 1-3 fractional digits in Time and
+  Timestamp values ("15:04:05.5" and ".55" in addition to ".500"),
+  matching the whole-millisecond values the library accepts, and marks a
+  final input line that ends in EOF instead of using it silently.
+
 - Reader calls (`Read`, `Fields`, `Count`) now report the reason pxlib
   recorded for that specific failed call, not the first failure of the
   table's life: after an earlier failure, a later failed call no longer
