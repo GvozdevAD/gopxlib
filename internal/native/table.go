@@ -45,6 +45,11 @@ var (
 	// pending until Close writes it out.
 	ErrInsertFlush = errors.New("the inserted record could not be written to the file")
 
+	// ErrUpdateFlush is returned by UpdateRecord when pxlib accepted the
+	// record but the file could not be flushed; the record stays pending
+	// until Close writes it out.
+	ErrUpdateFlush = errors.New("the updated record could not be written to the file")
+
 	// ErrCloseFlush is returned by Close when a pending record could not be
 	// written to the file at close time.
 	ErrCloseFlush = errors.New("the pending record could not be written to the file at close")

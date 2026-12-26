@@ -58,9 +58,9 @@ The `.mb` file is opened lazily, shared by a copied `Table`, and closed by
 ## Writing
 
 `WithWrite` opens the table for writing and enables the write interface.
-This development version writes `Insert` requests; `Update` and `Delete`
-are validated but not implemented yet — they return `ErrUnsupported` and
-leave the file unchanged. BCD fields are rejected for any value on write
+`Insert` appends a record and `Update` replaces one in place; `Delete` is
+validated but not implemented yet — it returns `ErrUnsupported` and
+leaves the file unchanged. BCD fields are rejected for any value on write
 because pxlib 0.6.10 stores a corrupted scale, and NULL is rejected for
 AutoInc and Bytes fields because it cannot be preserved on re-read.
 An explicit AutoInc value is stored as given without advancing the header
@@ -86,8 +86,18 @@ application stores counter+1, which may collide with it.
   necessarily the previous `Count()-1`, and the records after a reused
   slot shift by one.
 - `Update(index, changes)` takes only the changed fields; `nil` sets NULL
-  and a field without a key keeps its stored value. Unknown names and an
-  empty change set are errors.
+  and a field without a key keeps its stored bytes. Unknown names and an
+  empty change set are errors. The record keeps its position and the
+  record count is unchanged; untouched fields and records keep their
+  stored bytes (Alpha padding included). A table with a BCD field
+  rejects every update with `ErrUnsupported`, as does a record whose
+  AutoInc field is NULL (pxlib would replace it with a generated counter
+  value and advance the header counter). An Alpha field of the record
+  that holds a NUL byte with data after it (a foreign writer) makes the
+  update fail with an error satisfying `errors.Is` for `ErrAlphaNUL`,
+  because pxlib would lose the bytes after the NUL. A failed file flush
+  is reported with `ErrWriteFlush` and the record stays pending until
+  `Close`.
 - `Delete(index)` validates the index against `Count`.
 
 Values are strictly typed to the field kind, the same types `Row.Get`
@@ -508,10 +518,11 @@ the path so you can inspect the result.
 ## Compatibility
 
 - Read-only access to unencrypted Paradox tables, as supported by pxlib 0.6.10.
-- Writing: `Insert` writes the supported kinds; `Update` and `Delete` are
-  validated but report `ErrUnsupported` and leave the file unchanged.
-  BCD fields are rejected for any value, and NULL is rejected for AutoInc
-  and Bytes fields.
+- Writing: `Insert` appends and `Update` replaces records for the
+  supported kinds; `Delete` is validated but reports `ErrUnsupported`
+  and leaves the file unchanged. BCD fields are rejected for any value,
+  NULL is rejected for AutoInc and Bytes fields, and a record with a
+  NULL AutoInc field cannot be updated.
 - Field types: see the table at the top of this file. Graphic, OLE, and
   formatted memo fields are reported by `Fields()` but return
   `ErrUnsupported` on read.

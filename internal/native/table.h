@@ -26,6 +26,12 @@ typedef struct gpx_field {
 // value by a foreign writer. *value stays NULL and nothing is allocated;
 // gpx_table_message explains the reason.
 #define GPX_ERR_ALPHA_NUL 7
+// Returned by gpx_table_update when the record's AutoInc field is NULL:
+// pxlib 0.6.10 px_convert_data treats a NULL AutoInc in an update as a
+// request for the next counter value (it advances px_autoinc and stores
+// the generated value), so the stored NULL and the header counter cannot
+// be preserved. gpx_table_message explains the reason.
+#define GPX_ERR_AUTOINC_NULL 8
 
 // Returned by gpx_table_insert when pxlib accepted the record but the file
 // could not be flushed or sized, or when pxlib reported an error during
@@ -34,6 +40,12 @@ typedef struct gpx_field {
 // writes it out; in the header-failure case pxlib does not rewrite the
 // file header at close, so the record may not survive a reopen.
 #define GPX_INSERT_NOT_PERSISTED (-2)
+
+// Returned by gpx_table_update when pxlib accepted the record but the
+// cached block or the stream could not be flushed to the file. The record
+// was written into pxlib's cache; gpx_table_close makes one final checked
+// attempt to write it out (see gpx_table_close).
+#define GPX_UPDATE_NOT_PERSISTED (-3)
 
 // gpx_table_open allocates the table. It returns NULL only when memory is
 // unavailable; otherwise check gpx_table_status() before using the table.
@@ -161,6 +173,10 @@ void gpx_in_free(unsigned char *p);
 #define GPX_IN_KIND_DOUBLE 2
 #define GPX_IN_KIND_TEXT 3
 #define GPX_IN_KIND_BYTES 4
+// The field is not part of the update: gpx_table_update decodes it from
+// the current record of the table, byte-exact where the format allows
+// (raw copies for Alpha and Bytes). Only gpx_table_update may receive it.
+#define GPX_IN_KIND_KEEP 5
 
 /* Inserts one record covering every field of the table in on-disk order.
  * Returns the record number pxlib assigned (>= 0, not necessarily the
@@ -176,6 +192,26 @@ void gpx_in_free(unsigned char *p);
  * the record may not survive a reopen. The pxval_t array and all value
  * copies are allocated and released by this function. */
 int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n);
+
+/* Replaces record recno in place, one value per field in on-disk order.
+ * A GPX_IN_KIND_KEEP value is decoded from the record's current stored
+ * bytes, so untouched fields keep their exact stored content. The record
+ * is written back to its own position; the record count, the header and
+ * all other records are not modified (pxlib does not rewrite the file
+ * header for an update).
+ *
+ * Returns 0 on success, GPX_UPDATE_NOT_PERSISTED when the update is
+ * accepted but could not be flushed to the file, GPX_ERR_ALPHA_NUL when
+ * an Alpha field of the record holds a NUL with data after it (pxlib
+ * would truncate it at the first NUL on the way to the file, losing
+ * bytes), GPX_ERR_AUTOINC_NULL when the record's AutoInc field is NULL
+ * (pxlib would replace it with a generated counter value and advance the
+ * header counter), or -1 when pxlib rejected the update or the table has
+ * a BCD field (gpx_table_message explains; gpx_table_status stays
+ * GPX_OK).
+ * The pxval_t array and all value copies are allocated and released by
+ * this function. */
+int gpx_table_update(const gpx_table *t, const gpx_in_value *vals, int n, int recno);
 
 /* gpx_table_close releases exactly the resources allocated for t and makes
  * one final checked attempt to write out a pending record: a cached block

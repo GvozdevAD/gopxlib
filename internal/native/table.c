@@ -603,6 +603,294 @@ static int flush_inserted_block(gpx_table *t) {
     return 0;
 }
 
+// Builds the pxval_t array pxlib expects from the gpx_in_value list.
+// record is the raw stored bytes of the record being updated (non-NULL
+// for gpx_table_update, NULL for gpx_table_insert): a GPX_IN_KIND_KEEP
+// value is decoded from it, and record may not be NULL then. Every
+// pxval_t and every raw copy for a KEEP field is allocated with the
+// document's own allocator and released by free_pxvals. The text and
+// bytes payloads of non-KEEP values point into C buffers owned by the
+// caller, which must outlive the pxlib call that uses the array.
+static int build_pxvals(gpx_table *t, const gpx_in_value *vals, int n,
+                        const char *record, int *alphaNul, int *autoincNull,
+                        pxval_t ***out, unsigned char ***outOwned) {
+    pxdoc_t *doc = t->doc;
+    if (alphaNul)
+        *alphaNul = 0;
+    if (autoincNull)
+        *autoincNull = 0;
+    pxval_t **arr = (pxval_t **)doc->malloc(doc, (size_t)n * sizeof *arr,
+                                            "Allocate memory for value array");
+    if (!arr)
+        return -1;
+    unsigned char **owned = (unsigned char **)calloc((size_t)n, sizeof *owned);
+    if (!owned) {
+        doc->free(doc, arr);
+        return -1;
+    }
+    for (int i = 0; i < n; i++) {
+        pxval_t *v = (pxval_t *)doc->malloc(doc, sizeof *v, "Allocate memory for pxval_t");
+        if (!v) {
+            for (int j = 0; j <= i; j++)
+                doc->free(doc, arr[j]);
+            doc->free(doc, arr);
+            free(owned);
+            return -1;
+        }
+        memset(v, 0, sizeof *v);
+        arr[i] = v;
+        const gpx_in_value *in = &vals[i];
+        pxfield_t *f = PX_get_field(doc, i);
+        int ok = 0;
+        if (in->isnull) {
+            if (f && f->px_ftype == pxfAutoInc) {
+                // px_convert_data (pxb_paradox.c) treats a NULL AutoInc
+                // as a request for the next counter value: it advances
+                // px_autoinc and stores the generated value. Neither the
+                // requested NULL nor the header counter can be preserved,
+                // so report the cause instead of corrupting both.
+                if (autoincNull)
+                    *autoincNull = 1;
+                snprintf(t->message, sizeof t->message,
+                         "field %d is an AutoInc field with a NULL value; pxlib would replace it with a generated counter value",
+                         i);
+                ok = 0;
+            } else {
+                v->isnull = 1;
+                ok = f != NULL;
+            }
+        } else if (in->kind == GPX_IN_KIND_KEEP) {
+            // The record bytes are the source of truth for untouched
+            // fields: integers and doubles are decoded and re-encoded
+            // byte-exactly by pxlib's PX_put_data_* (sign bit and zero
+            // encoding round-trip, NULL stays all zeros), Alpha and Bytes
+            // are copied raw. PX_put_data_alpha stops at the first NUL
+            // (px_convert_data, strlen), so a NUL with data after it
+            // would lose bytes: report it instead of writing a corrupted
+            // field. A NUL from the first byte on is padding, which the
+            // zeroed record buffer reproduces.
+            if (!f || !record) {
+                ok = 0;
+            } else {
+                // Success is the default below; each failure path sets
+                // ok = 0.
+                ok = 1;
+                int off = 0;
+                for (int j = 0; j < i && off >= 0; j++) {
+                    pxfield_t *gj = PX_get_field(doc, j);
+                    if (!gj || gj->px_flen < 0)
+                        off = -1;
+                    else
+                        off += gj->px_flen;
+                }
+                if (off < 0 || off + f->px_flen > PX_get_recordsize(doc)) {
+                    ok = 0;
+                } else {
+                    const char *d = record + off;
+                    switch (f->px_ftype) {
+                    case pxfShort: {
+                        short int x = 0;
+                        int r = PX_get_data_short(doc, (char *)d, f->px_flen, &x);
+                        if (r == 0) {
+                            v->isnull = 1;
+                        } else if (r > 0) {
+                            v->value.lval = (long)x;
+                        } else {
+                            ok = 0;
+                        }
+                        break;
+                    }
+                    case pxfLong:
+                    case pxfAutoInc:
+                    case pxfDate:
+                    case pxfTime: {
+                        long x = 0;
+                        int r = PX_get_data_long(doc, (char *)d, f->px_flen, &x);
+                        if (r == 0 && f->px_ftype == pxfAutoInc) {
+                            // px_convert_data (pxb_paradox.c) treats a NULL
+                            // AutoInc in an update as a request for the next
+                            // counter value: it advances px_autoinc and
+                            // stores the generated value. Neither the stored
+                            // NULL nor the header counter can be preserved,
+                            // so reject instead of corrupting both.
+                            if (autoincNull)
+                                *autoincNull = 1;
+                            snprintf(t->message, sizeof t->message,
+                                     "field %d is a NULL AutoInc field; pxlib would replace it with a generated counter value",
+                                     i);
+                            ok = 0;
+                        } else if (r == 0) {
+                            v->isnull = 1;
+                        } else if (r > 0) {
+                            v->value.lval = x;
+                        } else {
+                            ok = 0;
+                        }
+                        break;
+                    }
+                    case pxfLogical: {
+                        char x = 0;
+                        int r = PX_get_data_byte(doc, (char *)d, f->px_flen, &x);
+                        if (r == 0) {
+                            v->isnull = 1;
+                        } else if (r > 0) {
+                            v->value.lval = (long)x;
+                        } else {
+                            ok = 0;
+                        }
+                        break;
+                    }
+                    case pxfNumber:
+                    case pxfCurrency:
+                    case pxfTimestamp: {
+                        double x = 0.0;
+                        int r = PX_get_data_double(doc, (char *)d, f->px_flen, &x);
+                        if (r == 0) {
+                            v->isnull = 1;
+                        } else if (r > 0) {
+                            v->value.dval = x;
+                        } else {
+                            ok = 0;
+                        }
+                        break;
+                    }
+                    case pxfAlpha: {
+                        int embedded = 0;
+                        for (int p = 0; p < f->px_flen && !embedded; p++) {
+                            if (d[p] != '\0')
+                                continue;
+                            for (int q = p + 1; q < f->px_flen; q++) {
+                                if (d[q] != '\0') {
+                                    embedded = 1;
+                                    break;
+                                }
+                            }
+                        }
+                        if (embedded) {
+                            if (alphaNul)
+                                *alphaNul = 1;
+                            snprintf(t->message, sizeof t->message,
+                                     "alpha field %d holds a NUL with data after it; pxlib would lose the bytes after the NUL",
+                                     i);
+                            ok = 0;
+                        } else {
+                            unsigned char *copy = (unsigned char *)doc->malloc(
+                                doc, (size_t)f->px_flen, "Allocate memory for the untouched alpha field");
+                            if (!copy) {
+                                ok = 0;
+                            } else {
+                                memcpy(copy, d, (size_t)f->px_flen);
+                                v->value.str.val = (char *)copy;
+                                v->value.str.len = f->px_flen;
+                                owned[i] = copy;
+                            }
+                        }
+                        break;
+                    }
+                    case pxfBytes: {
+                        int allzero = 1;
+                        for (int p = 0; p < f->px_flen; p++) {
+                            if (d[p] != '\0') {
+                                allzero = 0;
+                                break;
+                            }
+                        }
+                        if (allzero) {
+                            v->isnull = 1; // the zeroed record buffer reproduces the bytes
+                        } else {
+                            unsigned char *copy = (unsigned char *)doc->malloc(
+                                doc, (size_t)f->px_flen, "Allocate memory for the untouched bytes field");
+                            if (!copy) {
+                                ok = 0;
+                            } else {
+                                memcpy(copy, d, (size_t)f->px_flen);
+                                v->value.str.val = (char *)copy;
+                                v->value.str.len = f->px_flen;
+                                owned[i] = copy;
+                            }
+                        }
+                        break;
+                    }
+                    default:
+                        // BCD is rejected by gpx_table_update before this
+                        // point; BLOB and Memo are rejected at open.
+                        ok = 0;
+                        break;
+                    }
+                }
+            }
+        } else {
+            // textlen/byteslen are int lengths set from Go len() by the
+            // public bridge, so they are never negative; the guards below
+            // are defensive for direct C callers and do not gate the Go API.
+            switch (in->kind) {
+            case GPX_IN_KIND_INT:
+                if (f && (f->px_ftype == pxfShort || f->px_ftype == pxfLong ||
+                          f->px_ftype == pxfAutoInc || f->px_ftype == pxfDate ||
+                          f->px_ftype == pxfTime || f->px_ftype == pxfLogical)) {
+                    v->value.lval = in->ival;
+                    ok = 1;
+                }
+                break;
+            case GPX_IN_KIND_DOUBLE:
+                if (f && (f->px_ftype == pxfNumber || f->px_ftype == pxfCurrency ||
+                          f->px_ftype == pxfTimestamp)) {
+                    v->value.dval = in->dval;
+                    ok = 1;
+                }
+                break;
+            case GPX_IN_KIND_TEXT:
+                // The payload is C-owned and NUL-terminated; pxlib copies it
+                // into the record during PX_insert_record / PX_update_record.
+                if (f && f->px_ftype == pxfAlpha && in->text && in->textlen >= 0) {
+                    v->value.str.val = (char *)in->text;
+                    v->value.str.len = in->textlen;
+                    ok = 1;
+                }
+                break;
+            case GPX_IN_KIND_BYTES:
+                if (f && f->px_ftype == pxfBytes && in->bytes && in->byteslen > 0) {
+                    v->value.str.val = (char *)in->bytes;
+                    v->value.str.len = in->byteslen;
+                    ok = 1;
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        if (!ok) {
+            for (int j = 0; j <= i; j++) {
+                if (owned[j])
+                    doc->free(doc, owned[j]);
+                doc->free(doc, arr[j]);
+            }
+            doc->free(doc, arr);
+            free(owned);
+            return -1;
+        }
+    }
+    *out = arr;
+    *outOwned = owned;
+    return 0;
+}
+
+// Releases the array and the KEEP-field raw copies allocated by
+// build_pxvals. Call it exactly once for a successful build; a failed
+// build releases its own allocations.
+static void free_pxvals(pxdoc_t *doc, pxval_t **arr, unsigned char *owned[], int n) {
+    if (!arr)
+        return;
+    for (int i = 0; i < n; i++) {
+        if (owned && owned[i])
+            doc->free(doc, owned[i]);
+        doc->free(doc, arr[i]);
+    }
+    doc->free(doc, arr);
+    if (owned)
+        free(owned);
+}
+
 int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
     if (!t || !t->doc || !t->doc->px_head || !vals || n <= 0)
         return -1;
@@ -615,72 +903,10 @@ int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
     if (numfields != n)
         return -1;
 
-    pxval_t **arr = (pxval_t **)doc->malloc(doc, (size_t)numfields * sizeof *arr,
-                                            "Allocate memory for insert value array");
-    if (!arr)
+    pxval_t **arr = NULL;
+    unsigned char **owned = NULL;
+    if (build_pxvals((gpx_table *)t, vals, n, NULL, NULL, NULL, &arr, &owned) < 0)
         return -1;
-    for (int i = 0; i < numfields; i++) {
-        pxval_t *v = (pxval_t *)doc->malloc(doc, sizeof *v, "Allocate memory for pxval_t");
-        if (!v) {
-            for (int j = 0; j <= i; j++)
-                doc->free(doc, arr[j]);
-            doc->free(doc, arr);
-            return -1;
-        }
-        memset(v, 0, sizeof *v);
-        arr[i] = v;
-        const gpx_in_value *in = &vals[i];
-        if (in->isnull) {
-            v->isnull = 1;
-            continue;
-        }
-        pxfield_t *f = PX_get_field(doc, i);
-        int ok = 0;
-        // textlen/byteslen are int lengths set from Go len() by the public
-        // bridge, so they are never negative; the guards below are
-        // defensive for direct C callers and do not gate the Go API.
-        switch (in->kind) {
-        case GPX_IN_KIND_INT:
-            if (f && (f->px_ftype == pxfShort || f->px_ftype == pxfLong ||
-                      f->px_ftype == pxfAutoInc || f->px_ftype == pxfDate ||
-                      f->px_ftype == pxfTime || f->px_ftype == pxfLogical)) {
-                v->value.lval = in->ival;
-                ok = 1;
-            }
-            break;
-        case GPX_IN_KIND_DOUBLE:
-            if (f && (f->px_ftype == pxfNumber || f->px_ftype == pxfCurrency ||
-                      f->px_ftype == pxfTimestamp)) {
-                v->value.dval = in->dval;
-                ok = 1;
-            }
-            break;
-        case GPX_IN_KIND_TEXT:
-            // The payload is C-owned and NUL-terminated; pxlib copies it
-            // into the record during PX_insert_record.
-            if (f && f->px_ftype == pxfAlpha && in->text && in->textlen >= 0) {
-                v->value.str.val = (char *)in->text;
-                v->value.str.len = in->textlen;
-                ok = 1;
-            }
-            break;
-        case GPX_IN_KIND_BYTES:
-            if (f && f->px_ftype == pxfBytes && in->bytes && in->byteslen > 0) {
-                v->value.str.val = (char *)in->bytes;
-                v->value.str.len = in->byteslen;
-                ok = 1;
-            }
-            break;
-        default:
-            break;
-        }
-        if (!ok) {
-            for (int j = 0; j <= i; j++)
-                doc->free(doc, arr[j]);
-            doc->free(doc, arr);
-            return -1;
-        }
-    }
 
     // PX_insert_record ignores the result of put_px_head
     // (pxb_paradox.c:2215), so the insert's failure is only visible
@@ -689,10 +915,7 @@ int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
     gpx_table *tt = (gpx_table *)t;
     fresh_error_state(tt);
     int recno = PX_insert_record(doc, arr);
-
-    for (int i = 0; i < numfields; i++)
-        doc->free(doc, arr[i]);
-    doc->free(doc, arr);
+    free_pxvals(doc, arr, owned, numfields);
 
     if (recno >= 0) {
         // A failed file-header write (or any other pxlib failure) arrives
@@ -744,6 +967,114 @@ int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
         tt->opened_size = sz;
     }
     return recno;
+}
+
+int gpx_table_update(const gpx_table *t, const gpx_in_value *vals, int n, int recno) {
+    if (!t || !t->doc || !t->doc->px_head || !vals || n <= 0)
+        return -1;
+    pxdoc_t *doc = t->doc;
+    const pxhead_t *h = doc->px_head;
+    // Writing is only supported for the verified non-indexed layout.
+    if (gpx_table_write_recordsize(t) <= 0)
+        return -1;
+    int numfields = h->px_numfields;
+    if (numfields != n)
+        return -1;
+    if (recno < 0 || recno >= h->px_numrecords) {
+        snprintf(((gpx_table *)t)->message, sizeof(((gpx_table *)t)->message),
+                 "record %d is out of range (%d records)", recno, h->px_numrecords);
+        return -1;
+    }
+    // pxlib 0.6.10 px_convert_data writes a BCD field through
+    // PX_put_data_bcd with the field width (17) where the number of
+    // decimal digits is expected, so the stored scale is always
+    // corrupted. Reject the whole table before touching the file; the Go
+    // side applies the same gate, this guards a direct C call.
+    for (int i = 0; i < numfields; i++) {
+        pxfield_t *f = PX_get_field(doc, i);
+        if (f && f->px_ftype == pxfBCD) {
+            snprintf(((gpx_table *)t)->message, sizeof(((gpx_table *)t)->message),
+                     "table has a BCD field (%d), which is not supported for update", i);
+            return -1;
+        }
+    }
+    // Read the record's current bytes: the read-modify-write baseline for
+    // every KEEP value. PX_update_record rebuilds the whole record from
+    // the value array, so every field needs an explicit value.
+    int rsz = PX_get_recordsize(doc);
+    if (rsz <= 0)
+        return -1;
+    char *record = (char *)malloc((size_t)rsz);
+    if (!record)
+        return -1;
+    int deleted = 0;
+    pxdatablockinfo_t info = {0};
+    gpx_table *tt = (gpx_table *)t;
+    fresh_error_state(tt);
+    if (!PX_get_record2(doc, recno, record, &deleted, &info) ||
+        info.recordpos < 0 || info.recordpos > tt->opened_size - rsz) {
+        if (!tt->message[0])
+            snprintf(tt->message, sizeof tt->message, "could not read record %d for the update", recno);
+        free(record);
+        return -1;
+    }
+    pxval_t **arr = NULL;
+    unsigned char **owned = NULL;
+    int alphaNul = 0;
+    int autoincNull = 0;
+    if (build_pxvals(tt, vals, n, record, &alphaNul, &autoincNull, &arr, &owned) < 0) {
+        if (!tt->message[0])
+            snprintf(tt->message, sizeof tt->message, "could not build the update value for some field");
+        free_pxvals(doc, arr, owned, numfields);
+        free(record);
+        if (alphaNul)
+            return GPX_ERR_ALPHA_NUL;
+        if (autoincNull)
+            return GPX_ERR_AUTOINC_NULL;
+        return -1;
+    }
+    free(record);
+    // PX_update_record reports a failure only through the error handler
+    // (px_error); a non-negative return is the position in the block and
+    // is not a status, so the pxerrors count is the success signal.
+    fresh_error_state(tt);
+    int ret = PX_update_record(doc, arr, recno);
+    free_pxvals(doc, arr, owned, numfields);
+    if (ret < 0) {
+        if (!tt->message[0])
+            snprintf(tt->message, sizeof tt->message, "pxlib rejected the update of record %d", recno);
+        return -1;
+    }
+    if (tt->pxerrors > 0) {
+        // A pxlib failure during the update arrives here with a non-
+        // negative return. Report a persistence failure instead of a
+        // false success; the pxlib reason is in t->message.
+        if (!tt->message[0])
+            snprintf(tt->message, sizeof tt->message, "pxlib reported an error during the update");
+        return GPX_UPDATE_NOT_PERSISTED;
+    }
+    // pxlib keeps the last data block in a one-block memory cache and
+    // reaches the file only through it: the updated record sits in the
+    // cache until a flush. Publishing it is required, not optional:
+    // PX_update_record leaves it there until a flush or PX_close (the
+    // insert carries the same requirement).
+    if (flush_inserted_block(tt) != 0) {
+        snprintf(tt->message, sizeof tt->message,
+                 "record %d was updated, but writing the cached block to the file failed (errno %d)",
+                 recno, errno);
+        return GPX_UPDATE_NOT_PERSISTED;
+    }
+    // The block write still sits in the stdio buffer, which an
+    // independent reader cannot see; flush this table's own stream first.
+    if (fflush(tt->fp) != 0) {
+        snprintf(tt->message, sizeof tt->message,
+                 "record %d was updated, but flushing the file failed (errno %d)",
+                 recno, errno);
+        return GPX_UPDATE_NOT_PERSISTED;
+    }
+    // No fstat here: an update does not change the file size, so the
+    // opened_size captured at open stays valid for the read path.
+    return 0;
 }
 
 unsigned char *gpx_in_alloc(int len) {

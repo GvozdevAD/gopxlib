@@ -14,10 +14,10 @@ import (
 	"github.com/GvozdevAD/gopxlib"
 )
 
-// Update and Delete are fully validated but not implemented in this
-// release, so a valid request is ErrUnsupported and the file must stay
-// byte-identical. For Insert the only remaining ErrUnsupported is a BCD
-// field (pxlib 0.6.10 corrupts its scale on write).
+// Delete is fully validated but not implemented in this release, so a
+// valid request is ErrUnsupported and the file must stay byte-identical.
+// For Insert and Update the only remaining ErrUnsupported is a BCD
+// field: pxlib 0.6.10 corrupts its scale on write.
 var s10Boundary = gopxlib.ErrUnsupported
 
 // openWriteCopy copies a testdata file (writable, 0600) and opens it with
@@ -410,8 +410,6 @@ func TestUpdateValidatesChanges(t *testing.T) {
 	tbl, p := openWriteCopy(t, "people.db")
 	original := readFile(t, "testdata/people.db")
 
-	expectErr(t, "valid change", tbl.Update(0, map[string]any{"NAME": "Nina"}), s10Boundary)
-	expectErr(t, "NULL value", tbl.Update(1, map[string]any{"ID": nil}), s10Boundary)
 	expectErr(t, "unknown field", tbl.Update(0, map[string]any{"NOPE": 1}), gopxlib.ErrInvalidValue)
 	err := tbl.Update(0, map[string]any{"NOPE": 1})
 	if !strings.Contains(err.Error(), "NOPE") {

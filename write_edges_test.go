@@ -87,16 +87,20 @@ func TestWriteRejectsLossyInput(t *testing.T) {
 	for _, tc := range []struct {
 		file, field, name string
 		value             any
+		// updWant is the sentinel Update must report; zero means
+		// ErrInvalidValue. A BCD change set is rejected by the BCD table
+		// gate before the value is validated.
+		updWant error
 	}{
-		{"numbers.db", "S", "short_null_code", int16(math.MinInt16)},
-		{"numbers.db", "L", "long_null_code", int32(math.MinInt32)},
-		{"numbers.db", "A", "autoinc_null_code", int32(math.MinInt32)},
-		{"people.db", "NAME", "empty_alpha", ""},
-		{"people.db", "NAME", "interior_nul", "A\x00B"},
-		{"people.db", "NAME", "leading_nul", "\x00B"},
-		{"temporal.db", "DAY", "shifted_midnight", shifted},
-		{"temporal.db", "STAMP", "non_utc_stamp", shifted},
-		{"amounts.db", "EXACT", "trailing_point", "7."},
+		{"numbers.db", "S", "short_null_code", int16(math.MinInt16), nil},
+		{"numbers.db", "L", "long_null_code", int32(math.MinInt32), nil},
+		{"numbers.db", "A", "autoinc_null_code", int32(math.MinInt32), nil},
+		{"people.db", "NAME", "empty_alpha", "", nil},
+		{"people.db", "NAME", "interior_nul", "A\x00B", nil},
+		{"people.db", "NAME", "leading_nul", "\x00B", nil},
+		{"temporal.db", "DAY", "shifted_midnight", shifted, nil},
+		{"temporal.db", "STAMP", "non_utc_stamp", shifted, nil},
+		{"amounts.db", "EXACT", "trailing_point", "7.", s10Boundary},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tbl, path := openWriteCopy(t, tc.file)
@@ -120,10 +124,18 @@ func TestWriteRejectsLossyInput(t *testing.T) {
 			if n != -1 {
 				t.Errorf("insert id = %d, want -1", n)
 			}
+			updWant := tc.updWant
+			if updWant == nil {
+				updWant = gopxlib.ErrInvalidValue
+			}
 			upd := tbl.Update(0, map[string]any{tc.field: tc.value})
 			for op, e := range map[string]error{"insert": ins, "update": upd} {
-				if !errors.Is(e, gopxlib.ErrInvalidValue) || !strings.Contains(e.Error(), tc.field) {
-					t.Errorf("%s %s: got %v, want ErrInvalidValue for that field", op, tc.field, e)
+				want := updWant
+				if op == "insert" {
+					want = gopxlib.ErrInvalidValue
+				}
+				if !errors.Is(e, want) || !strings.Contains(e.Error(), tc.field) {
+					t.Errorf("%s %s: got %v, want an error wrapping %v that names the field", op, tc.field, e, want)
 				}
 			}
 			if err := tbl.Close(); err != nil {
@@ -239,8 +251,11 @@ func TestWriteFullFractionScale(t *testing.T) {
 	}
 	defer tbl.Close()
 	frac := strings.Repeat("1", 32)
+	// Both updates are rejected by the BCD table gate before the value is
+	// validated: an update rewrites every field of the record, so a BCD
+	// field cannot round-trip even when the change set does not name it.
 	expectErr(t, "32 fractional digits", tbl.Update(0, map[string]any{"EXACT": "0." + frac}), s10Boundary)
-	expectErr(t, "33 significant digits", tbl.Update(0, map[string]any{"EXACT": "1." + frac}), gopxlib.ErrInvalidValue)
+	expectErr(t, "33 significant digits", tbl.Update(0, map[string]any{"EXACT": "1." + frac}), s10Boundary)
 	// Insert on the same table is rejected by the BCD gate as well.
 	_, insErr := tbl.Insert(int32(1), 0.25, []byte{1, 2, 3, 4, 5}, "0."+frac, "0", []byte{0, 7})
 	expectErr(t, "insert BCD", insErr, s10Boundary)

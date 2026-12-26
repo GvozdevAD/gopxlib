@@ -22,8 +22,8 @@ func TestInsertFailureError(t *testing.T) {
 		want   string
 		wantIs bool
 	}{
-		{flush, "insert was not persisted: the inserted record could not be written to the file; it stays pending until Close; the record stays pending until the table is closed", true},
-		{fmt.Errorf("insert: %w", flush), "insert was not persisted: insert: the inserted record could not be written to the file; it stays pending until Close; the record stays pending until the table is closed", true},
+		{flush, "insert was not persisted: " + flush.Error() + "; the record stays pending until the table is closed", true},
+		{fmt.Errorf("insert: %w", flush), "insert was not persisted: insert: " + flush.Error() + "; the record stays pending until the table is closed", true},
 		{rejected, "insert rejected: pxlib rejected the call; table unchanged", false},
 	}
 	for _, tc := range cases {

@@ -9,6 +9,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- `Table.Update(index, changes)` replaces one record in place through
+  pxlib `PX_update_record`: the named fields are rewritten and every
+  other field of the record, and every other record, keeps its stored
+  bytes; the record keeps its position and the count is unchanged. A nil
+  value sets NULL (rejected for AutoInc and Bytes, as in Insert), and a
+  field without a key keeps its stored value. A table with a BCD field
+  rejects every update (pxlib 0.6.10 corrupts the BCD scale on write,
+  and an update rewrites every field of the record). A record whose
+  AutoInc field is NULL is rejected: pxlib would replace the NULL with a
+  generated counter value and advance the header counter. An Alpha field
+  of the record that holds a NUL byte with data after it makes the
+  update fail with an error satisfying errors.Is for ErrAlphaNUL, because
+  pxlib would lose the bytes after the NUL on the way to the file.
+  Untouched fields round-trip byte-exactly: Alpha and Bytes are copied
+  raw, integers and doubles are re-encoded by pxlib's own put functions
+  (a stored zero stays distinct from NULL). A failed file flush is
+  reported with an error satisfying errors.Is for ErrWriteFlush and the
+  record stays pending until Close writes it out.
 - `Table.Insert` writes a real record through pxlib `PX_insert_record`:
   one value per field in on-disk order, `nil` for NULL, and the record
   number pxlib assigned is returned. NULL is rejected for AutoInc and
@@ -74,8 +92,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   change; the behavior is pinned by `TestAmountsBCDNullMarker` and
   `TestAmountsBCDOddScale`.
 - `WithWrite` no longer reports every validated record as
-  `ErrUnsupported`; Insert writes the supported kinds. Update and Delete
-  remain not implemented in this release.
+  `ErrUnsupported`; Insert appends and Update replaces records for the
+  supported kinds. Delete remains not implemented in this release.
 
 - The pxlib 0.6.10 C sources are bundled with the module: a plain
   `go build` compiles and links them, so no Make, CMake, pxlib archive,

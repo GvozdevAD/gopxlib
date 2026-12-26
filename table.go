@@ -284,9 +284,9 @@ func (t *Table) Read(index int) (Row, error) {
 // Close releases the table's resources, including the MB file if it was
 // opened. A second Close returns nil.
 //
-// Close returns an error when a pending record (see Insert, ErrWriteFlush)
-// could not be written to the file at close; that record is lost. Use
-// errors.Is to identify ErrCloseFlush.
+// Close returns an error when a pending record (see Insert and Update,
+// ErrWriteFlush) could not be written to the file at close; that record
+// is lost. Use errors.Is to identify ErrCloseFlush.
 //
 // Operations after Close return ErrClosed.
 func (t *Table) Close() error {
