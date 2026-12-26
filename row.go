@@ -36,6 +36,15 @@ type rowValue struct {
 // truncating silently. gopxlib never writes such a value; Insert rejects
 // NUL bytes in Alpha.
 //
+// The Paradox integer format stores the sign in the top bit of the first
+// byte: a nonnegative value v is stored as v with that bit set, a negative
+// value as its two's complement with that bit cleared. The representable
+// range is therefore -32767..32767 (Short) and
+// -2147483647..2147483647 (Long and AutoInc). A stored all-zero field is
+// NULL. A stored 0x8000 (Short) or 0x80000000 (Long and AutoInc) is the
+// format's encoding of zero and is returned as 0 — not as NULL and not as
+// a minimal negative integer.
+//
 // A Currency field returns a float64 that preserves the stored IEEE-754
 // double; a BCD field returns a decimal string with exactly Field.Scale
 // fractional digits (zero at scale 4 is "0.0000"); a Bytes field returns a

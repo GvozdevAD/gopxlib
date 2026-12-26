@@ -25,6 +25,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Documented the Paradox integer encoding: the sign is stored in the top
+  bit of the first byte, so the representable range is -32767..32767
+  (Short) and -2147483647..2147483647 (Long and AutoInc). The most
+  negative int16 and int32 encode an all-zero field (NULL) and are rejected
+  by Insert; on read a stored all-zero field is NULL and a stored 0x8000 or
+  0x80000000 is the format's encoding of zero, returned as 0. Pinned by
+  regression tests.
 - Documented the AutoInc insert semantics: an explicit value is stored as
   given without advancing the header auto-increment counter (pxlib
   advances it only on a NULL insert, which gopxlib rejects), the field is

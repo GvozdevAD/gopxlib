@@ -55,7 +55,9 @@ func writeNotImplemented(op string) error {
 // [0, 86_399_999] for Time, a time.Time in UTC with millisecond precision
 // for Timestamp, and a []byte of exactly Field.Size for Bytes. Alpha must
 // be nonempty and contain no NUL bytes. The most negative int16 and int32
-// encode NULL and are rejected. Date and Timestamp require time.UTC.
+// encode NULL and are rejected: the Paradox integer format stores the sign
+// in the top bit of the first byte, so those values are not representable.
+// Date and Timestamp require time.UTC.
 //
 // nil is rejected for AutoInc and Bytes: pxlib would store a generated
 // counter value in an AutoInc field, and an all-zero byte slice in a

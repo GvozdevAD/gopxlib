@@ -89,7 +89,12 @@ application stores counter+1, which may collide with it.
 
 Values are strictly typed to the field kind, the same types `Row.Get`
 returns. The values -32768 (Short) and -2147483648 (Long and AutoInc)
-encode NULL and fail validation. Alpha rejects empty strings and embedded
+encode NULL and fail validation: the Paradox integer format stores the sign
+in the top bit of the first byte, so those values are not representable
+(range: -32767..32767 for Short, -2147483647..2147483647 for Long and
+AutoInc). On read, a stored all-zero field is NULL and a stored 0x8000 or
+0x80000000 is the format's encoding of zero, returned as 0 (not NULL and
+not a minimal negative integer). Alpha rejects empty strings and embedded
 NUL bytes. Its width is checked after encoding with the data codec.
 A rune the code page cannot map fails with `ErrUndecodable`. BCD strings
 must be plain decimals with exactly `Field.Scale` fractional digits and
