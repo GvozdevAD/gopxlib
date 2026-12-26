@@ -25,6 +25,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Documented in the README (read section) that an Alpha value holding a
+  NUL byte with data after it makes Read return an error satisfying
+  errors.Is for ErrAlphaNUL, and that Insert rejects such values. No
+  behavior change.
+
 - Aligned the package documentation with the actual API: it now covers
   writing (Insert with WithWrite), the encoding and BLOB options,
   Metadata and Row.Get, and notes that Update and Delete validate their

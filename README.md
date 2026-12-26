@@ -217,6 +217,13 @@ whether the field exists.
 | Present and NULL | `(nil, true)` |
 | Unknown name | `(nil, false)` |
 
+An Alpha value written by a foreign tool may hold a NUL byte with data
+after it; such a value cannot be returned without losing data. `Read`
+reports it with an error satisfying `errors.Is` for `ErrAlphaNUL` (and
+`Rows` ends the iteration with that error). `Row.Get` itself does not
+return an error for this case: the field is absent from the row. gopxlib
+never writes such a value; `Insert` rejects NUL bytes in Alpha.
+
 Numeric zero and logical `false` are values. For example, a Logical field
 containing `false` returns `(false, true)`, while a NULL field returns
 `(nil, true)`. An AutoInc field returns the value stored in the record.
