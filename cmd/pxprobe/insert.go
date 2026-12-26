@@ -17,14 +17,25 @@ import (
 // runInsert interactively appends one record to the table: it lists the
 // fields, prompts for a value per field in on-disk order, and performs a
 // single Insert call. Anything read before the call only validates; an
-// interrupted or rejected input never touches the file.
+// interrupted or rejected input never touches the file. The final Close
+// is checked: it performs the decisive flush for a record left pending
+// by a failed write, so its failure is reported instead of dropped.
 func runInsert(path string, in io.Reader) error {
-	tbl, err := gopxlib.Open(path, gopxlib.WithWrite())
-	if err != nil {
-		return err
+	tbl, openErr := gopxlib.Open(path, gopxlib.WithWrite())
+	if openErr != nil {
+		return openErr
 	}
-	defer tbl.Close()
+	writeErr := runInsertOn(tbl, path, in)
+	saved, err := resolveWriteClose(writeErr, tbl.Close())
+	if saved {
+		fmt.Println("the write call failed to persist the record, but the final close saved it")
+	}
+	return err
+}
 
+// runInsertOn performs the interactive insert on an already opened
+// table; the caller owns the Close.
+func runInsertOn(tbl *gopxlib.Table, path string, in io.Reader) error {
 	fields, err := tbl.Fields()
 	if err != nil {
 		return err
@@ -75,6 +86,35 @@ func insertFailureError(err error) error {
 		return fmt.Errorf("insert was not persisted: %w; the record stays pending until the table is closed", err)
 	}
 	return fmt.Errorf("insert rejected: %v; table unchanged", err)
+}
+
+// resolveWriteClose combines the result of the write attempt with the
+// result of the final Close. Close performs the decisive flush for a
+// record left pending by a failed write, so a pending record is saved
+// only if Close succeeds, and a failed Close is reported on every path.
+func resolveWriteClose(writeErr, closeErr error) (saved bool, err error) {
+	if writeErr == nil {
+		if closeErr != nil {
+			return false, closeError(closeErr)
+		}
+		return false, nil
+	}
+	if !errors.Is(writeErr, gopxlib.ErrWriteFlush) {
+		if closeErr != nil {
+			return false, errors.Join(insertFailureError(writeErr), closeError(closeErr))
+		}
+		return false, insertFailureError(writeErr)
+	}
+	if closeErr != nil {
+		return false, fmt.Errorf("insert was not persisted and the pending record was not saved: %w; %w", writeErr, closeError(closeErr))
+	}
+	return true, nil
+}
+
+// closeError reports a failed Close, preserving the error chain so
+// callers can still use errors.Is.
+func closeError(err error) error {
+	return fmt.Errorf("close the table: %w", err)
 }
 
 // promptField prints the prompt for one field and reads one input line.

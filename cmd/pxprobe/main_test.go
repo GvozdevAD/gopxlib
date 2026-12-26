@@ -37,6 +37,59 @@ func TestInsertFailureError(t *testing.T) {
 	}
 }
 
+func TestCloseError(t *testing.T) {
+	base := fmt.Errorf("close: %w", gopxlib.ErrCloseFlush)
+	got := closeError(base)
+	want := "close the table: close: " + gopxlib.ErrCloseFlush.Error()
+	if got.Error() != want {
+		t.Errorf("got\n%q\nwant\n%q", got, want)
+	}
+	if !errors.Is(got, gopxlib.ErrCloseFlush) {
+		t.Errorf("errors.Is(ErrCloseFlush) = false, want true: %v", got)
+	}
+}
+
+// resolveWriteClose must never drop the result of Close: on the pending
+// path (a failed flush in the write call) only a successful Close saves
+// the record, and a failed Close must be reported on every path.
+func TestResolveWriteCloseReportsClose(t *testing.T) {
+	flush := fmt.Errorf("insert: %w", gopxlib.ErrWriteFlush)
+	rejected := fmt.Errorf("insert: %w", gopxlib.ErrInvalidValue)
+	closeFailed := fmt.Errorf("close: %w", gopxlib.ErrCloseFlush)
+
+	// A pending record whose final Close also failed: the record is not
+	// saved, and both reasons must be visible with the chains intact.
+	saved, err := resolveWriteClose(flush, closeFailed)
+	if saved {
+		t.Error("record reported saved, but the final Close failed")
+	}
+	if err == nil || !errors.Is(err, gopxlib.ErrWriteFlush) || !errors.Is(err, gopxlib.ErrCloseFlush) {
+		t.Errorf("got %v; want both ErrWriteFlush and ErrCloseFlush in the chain", err)
+	}
+
+	// A pending record whose final Close succeeded: Close performs the
+	// decisive flush, so the record was saved.
+	saved, err = resolveWriteClose(flush, nil)
+	if !saved || err != nil {
+		t.Errorf("got (saved=%v, err=%v); want (true, nil)", saved, err)
+	}
+
+	// A rejected write leaves no pending record: the existing message is
+	// kept (the rejected branch of insertFailureError does not unwrap the
+	// reason, by design), and a clean Close adds no error.
+	saved, err = resolveWriteClose(rejected, nil)
+	if saved || !strings.Contains(err.Error(), "insert rejected") {
+		t.Errorf("got (saved=%v, err=%v); want the plain rejection", saved, err)
+	}
+
+	// A rejected write with a failed Close: the Close error must not be
+	// swallowed either, and its chain must stay intact.
+	saved, err = resolveWriteClose(rejected, closeFailed)
+	if saved || !strings.Contains(err.Error(), "insert rejected") || !errors.Is(err, gopxlib.ErrCloseFlush) {
+		t.Errorf("got (saved=%v, err=%v); want the rejection plus ErrCloseFlush in the chain", saved, err)
+	}
+}
+
 func TestFormatValue(t *testing.T) {
 	for _, tc := range []struct {
 		kind  gopxlib.Kind

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,17 +14,17 @@ import (
 	"github.com/GvozdevAD/gopxlib"
 )
 
-// QWEN.md forbids the agent from executing record deletes, even on
-// copies. The acceptance tests in this file run only on the owner's
-// explicit command: GOPXLIB_DELETE_OK=1 go test -run TestDeleteAcceptance.
+// Record deletion is a destructive operation, so the delete scenarios
+// in this file run only when explicitly enabled:
+// GOPXLIB_DELETE_OK=1 go test -run TestDeleteAcceptance.
 func deleteGate(t *testing.T) {
 	t.Helper()
 	if os.Getenv("GOPXLIB_DELETE_OK") != "1" {
-		t.Skip("delete not executed: awaiting owner permission (QWEN.md delete prohibition)")
+		t.Skip("delete not executed: awaiting explicit permission to run record deletions")
 	}
 }
 
-// A2: a delete request on an empty table is rejected before any pxlib
+// A delete request on an empty table is rejected before any pxlib
 // write call, and the file must stay byte-identical.
 func TestDeleteEmptyTable(t *testing.T) {
 	tbl, p := openWriteCopy(t, "empty.db")
@@ -37,7 +38,7 @@ func TestDeleteEmptyTable(t *testing.T) {
 	assertUnchanged(t, p, original)
 }
 
-// A6: deleting the only record of its data block is rejected before the
+// Deleting the only record of its data block is rejected before the
 // pxlib call — pxlib 0.6.10 px_delete_data_from_block would store
 // addDataSize = -recordsize and corrupt the block header — and the file
 // must stay byte-identical.
@@ -126,7 +127,7 @@ func assertDeleteImage(t *testing.T, p string, want []byte) {
 	}
 }
 
-// O1–O9: the acceptance matrix of Delete, on disposable copies only.
+// The O1–O9 delete scenarios, on disposable copies only.
 func TestDeleteAcceptance(t *testing.T) {
 	deleteGate(t)
 
@@ -334,14 +335,19 @@ func TestDeleteAcceptance(t *testing.T) {
 	})
 
 	t.Run("O9 independent reader", func(t *testing.T) {
-		// The independent C reader is the S16 artifact; it prints the
+		// The independent C reader (build/reader.c, built from the
+		// bundled pxlib sources by build/build-reader.sh) prints the
 		// header's numrecords, which must agree with the Go reader.
 		reader := os.Getenv("GOPXLIB_READER")
 		if reader == "" {
-			reader = "/tmp/s16-check/reader"
+			dir := t.TempDir()
+			reader = filepath.Join(dir, "reader")
+			if out, err := exec.Command("sh", "build/build-reader.sh", dir).CombinedOutput(); err != nil {
+				t.Fatalf("build the independent reader: %v\n%s", err, out)
+			}
 		}
 		if _, err := os.Stat(reader); err != nil {
-			t.Skipf("independent reader %s is not present; run it manually (docs/s13-acceptance.sh): %v", reader, err)
+			t.Fatalf("independent reader %s is not present: %v", reader, err)
 		}
 		tbl, p := openWriteCopy(t, "people.db")
 		if err := tbl.Delete(1); err != nil {

@@ -456,7 +456,7 @@ func TestUpdateVisibleToIndependentReader(t *testing.T) {
 	fieldVal(t, got, "NAME", "Ada")
 }
 
-// An Alpha field with a NUL embedded by a foreign writer (BUG 2.1) cannot
+// An Alpha field with a NUL embedded by a foreign writer cannot
 // be written back byte-exactly: pxlib truncates it at the first NUL on the
 // way to the file, so updating that record is rejected instead of
 // silently losing the bytes after the NUL.

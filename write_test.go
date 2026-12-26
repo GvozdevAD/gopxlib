@@ -431,7 +431,8 @@ func TestDeleteValidatesIndex(t *testing.T) {
 	expectErr(t, "index out of range", tbl.Delete(3), gopxlib.ErrOutOfRange)
 
 	// A delete with a valid index performs a real record delete and is
-	// covered by TestDeleteAcceptance, which the owner enables explicitly.
+	// covered by TestDeleteAcceptance, which runs only when explicitly
+	// enabled.
 	assertUnchanged(t, p, original)
 }
 

@@ -10,8 +10,8 @@ import (
 	"github.com/GvozdevAD/gopxlib"
 )
 
-// The fixtures in testdata were generated for review and regenerate
-// byte-for-byte via testdata/generate_cases.go. In every table record 0 has
+// The fixtures in testdata regenerate byte-for-byte via
+// testdata/generate_cases.go. In every table record 0 has
 // ID = int32(13) and record 1 keeps the original "Boris" row.
 
 // openFixture opens one encoding fixture and registers its cleanup.

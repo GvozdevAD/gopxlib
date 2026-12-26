@@ -68,9 +68,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Aligned the package documentation with the actual API: it now covers
   writing (Insert with WithWrite), the encoding and BLOB options,
-  Metadata and Row.Get, and notes that Update and Delete validate their
-  arguments but return ErrUnsupported in this release. No behavior
-  change.
+  Metadata and Row.Get. No behavior change.
 
 - Documented the unmapped positions of the supported code pages: CP850
   and CP866 map every byte, Windows-1251 leaves byte 0x98 unmapped, and
@@ -128,6 +126,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   format mapped to the Paradox release it denotes.
 
 ### Fixed
+
+- `pxprobe insert` no longer discards the result of the final `Close`: a
+  failed close (the decisive flush for a record left pending by a failed
+  write) is reported with the library's reason instead of a silent
+  success, and the command exits non-zero.
 
 - `pxprobe insert` now accepts 1-3 fractional digits in Time and
   Timestamp values ("15:04:05.5" and ".55" in addition to ".500"),
