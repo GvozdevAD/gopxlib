@@ -62,6 +62,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Reader calls (`Read`, `Fields`, `Count`) now report the reason pxlib
+  recorded for that specific failed call, not the first failure of the
+  table's life: after an earlier failure, a later failed call no longer
+  reports the stale first reason and its own reason is no longer
+  discarded.
+
 - `Read` no longer silently truncates an Alpha value at an embedded NUL
   byte: a NUL that is followed by data within the field width (written by
   a foreign application) is reported with an error satisfying `errors.Is`

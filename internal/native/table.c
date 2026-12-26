@@ -95,9 +95,10 @@ static const char *check_db_header(FILE *fp, int64_t file_size) {
 
 // pxlib reports failures only through the error handler: pxdoc keeps no
 // error state of its own (px_error, pxb_px_error.c). Record the first
-// non-warning message and count the events per write call. Warnings are
-// legitimate during a successful insert (pxb_paradox.c:2210) and must not
-// turn a good insert into a failure.
+// non-warning message of the current call and count its events; callers
+// reset both through fresh_error_state before each pxlib call. Warnings
+// are legitimate during a successful insert (pxb_paradox.c:2210) and must
+// not turn a good insert into a failure.
 static void capture(pxdoc_t *doc, int type, const char *msg, void *data) {
     (void)doc;
     gpx_table *t = (gpx_table *)data;
@@ -106,6 +107,18 @@ static void capture(pxdoc_t *doc, int type, const char *msg, void *data) {
     t->pxerrors++;
     if (!t->message[0])
         snprintf(t->message, sizeof(t->message), "%s", msg);
+}
+
+// Rule for the error state: any bridge entry whose failure reason the Go
+// side may read back clears message and pxerrors before the pxlib call,
+// so each failed call reports the reason pxlib logged for that call, not
+// the first failure of the handle's life. Within one call the first
+// non-warning message wins (the root cause: pxlib may log several
+// messages for a single call). The const in the prototypes decorates the
+// API only; the handle is ours to mutate.
+static void fresh_error_state(gpx_table *t) {
+    t->message[0] = '\0';
+    t->pxerrors = 0;
 }
 
 // PX_boot and PX_shutdown are process-wide. The Go side serializes every
@@ -202,6 +215,7 @@ const char *gpx_table_message(const gpx_table *t) {
 long gpx_table_num_records(const gpx_table *t) {
     if (!t || !t->doc)
         return -1;
+    fresh_error_state((gpx_table *)t);
     return (long)PX_get_num_records(t->doc);
 }
 
@@ -267,6 +281,7 @@ int gpx_table_fields(const gpx_table *t, gpx_field **out) {
     *out = NULL;
     if (!t || !t->doc)
         return -1;
+    fresh_error_state((gpx_table *)t);
     int n = PX_get_num_fields(t->doc);
     if (n < 0) {
         *out = NULL;
@@ -327,6 +342,7 @@ int gpx_table_read_record(const gpx_table *t, int recno, char **buf) {
         return -1;
     int deleted = 0;
     pxdatablockinfo_t info = {0};
+    fresh_error_state((gpx_table *)t);
     if (!PX_get_record2(t->doc, recno, data, &deleted, &info)) {
         free(data);
         return -1;
@@ -663,17 +679,12 @@ int gpx_table_insert(const gpx_table *t, const gpx_in_value *vals, int n) {
         }
     }
 
-    // The message buffer keeps the first error of a table's life; clear it
-    // so a failure of this call reports its own reason. The error counter
-    // is reset per call for the same reason. Every future bridge write
-    // call must do the same: reset the counter before the pxlib call and
-    // check it after it, because pxlib keeps no error state of its own
-    // and PX_insert_record ignores the result of put_px_head
-    // (pxb_paradox.c:2215). The const in the prototype decorates the API
-    // only; the handle is ours to mutate.
+    // PX_insert_record ignores the result of put_px_head
+    // (pxb_paradox.c:2215), so the insert's failure is only visible
+    // through the handler: the reset brackets the call together with the
+    // pxerrors check below.
     gpx_table *tt = (gpx_table *)t;
-    tt->message[0] = '\0';
-    tt->pxerrors = 0;
+    fresh_error_state(tt);
     int recno = PX_insert_record(doc, arr);
 
     for (int i = 0; i < numfields; i++)

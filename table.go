@@ -249,6 +249,9 @@ func (t *Table) Count() (int, error) {
 //     within the field width (embedded by a foreign writer); it is
 //     reported instead of being silently truncated.
 //   - ErrClosed means the table has been closed.
+//
+// Any other error carries the reason pxlib recorded for this specific
+// failed call, not an earlier failure of the table.
 func (t *Table) Read(index int) (Row, error) {
 	if t == nil || t.t == nil {
 		return Row{}, ErrClosed
