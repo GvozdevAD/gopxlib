@@ -6,9 +6,9 @@ import (
 	"time"
 )
 
-// The supported temporal range for S07 is proleptic Gregorian years
-// 0001-01-01 through 9999-12-31, in whole milliseconds. This is the
-// boundary of support for this stage, not a universal limit of Paradox.
+// The supported temporal range is proleptic Gregorian years 0001-01-01
+// through 9999-12-31, in whole milliseconds. This is a support boundary
+// of this library, not a universal limit of Paradox.
 const (
 	minDayNumber = 1       // 0001-01-01
 	maxDayNumber = 3652059 // 9999-12-31

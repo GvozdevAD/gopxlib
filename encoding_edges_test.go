@@ -112,6 +112,35 @@ func TestEncodingUndefinedByteStopsRowsAtSecondRecord(t *testing.T) {
 	}
 }
 
+func TestInsertRejectsReplacementChar(t *testing.T) {
+	// U+FFFD is the rune an unmapped byte would suggest, but none of the
+	// supported pages encodes it back, so every page must reject it with
+	// ErrUndecodable instead of replacing it (see TestEncodingUndefinedByteStopsRowsAtSecondRecord
+	// for the decode side of the same set of positions).
+	original := readFile(t, "testdata/people.db")
+	for _, enc := range []string{"cp850", "cp866", "cp1251", "cp1252"} {
+		t.Run(enc, func(t *testing.T) {
+			tbl, p := openWriteCopy(t, "people.db", gopxlib.WithEncoding(enc))
+			_, err := tbl.Insert(int32(1), "A\uFFFDZ")
+			expectErr(t, "insert U+FFFD", err, gopxlib.ErrUndecodable)
+			if n, err := tbl.Count(); err != nil || n != 3 {
+				t.Fatalf("Count after rejected insert = %d, %v; want 3", n, err)
+			}
+			if err := tbl.Close(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+			assertUnchanged(t, p, original)
+			// The copy stays openable read-only with the original content.
+			ro := openEncodingSample(t, p)
+			if n, err := ro.Count(); err != nil || n != 3 {
+				t.Fatalf("reopened count = %d, %v; want 3", n, err)
+			}
+			checkEncodingCell(t, ro, 0, "NAME", "Ada")
+			checkEncodingCell(t, ro, 2, "NAME", "Clara")
+		})
+	}
+}
+
 func TestEncodingValidUTF8BytesStillUseChosenCodePage(t *testing.T) {
 	// D0 A2 is also a valid UTF-8 letter (Т). It represents two characters
 	// under either single-byte code page, so utf8.ValidString is no shortcut.

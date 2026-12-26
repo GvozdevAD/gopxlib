@@ -24,12 +24,22 @@ type openConfig struct {
 	// blobFile is the explicit MB file for external BLOB values.
 	// Empty means: try the same-stem ".mb" then ".MB" candidate.
 	blobFile string
+	// write opens the table for writing instead of read-only.
+	write bool
 }
 
 // WithEncoding selects the code page for Alpha and Memo values.
 // The name is case-insensitive; this release supports CP850, CP866,
 // Windows-1251, and Windows-1252 (aliases: "850", "ibm850", "866",
 // "ibm866", "1251", "1252", "windows-1251", "windows-1252").
+//
+// The pages differ in completeness: CP850 and CP866 map every byte
+// 0x80-0xFF. Windows-1251 leaves one position unmapped (0x98);
+// Windows-1252 leaves five (0x81, 0x8D, 0x8F, 0x90, 0x9D). A byte at an
+// unmapped position is an error, not a replacement: Read reports
+// ErrUndecodable, and a string containing U+FFFD (the rune those bytes
+// would suggest) is rejected by Insert, because none of the supported
+// pages can encode it back.
 //
 // An explicit option wins over the code page stored in the table header.
 // An unknown name makes Open fail with ErrUnknownEncoding.
@@ -58,6 +68,25 @@ func WithBlobFile(path string) Option {
 	return func(c *openConfig) { c.blobFile = path }
 }
 
+// WithWrite opens the table for writing instead of read-only. The file
+// must exist and be writable: a missing file fails with fs.ErrNotExist,
+// a file the OS denies with fs.ErrPermission.
+//
+// WithWrite accepts only unprotected, unencrypted, non-indexed tables
+// with verified field widths and record size. Supported kinds are Alpha,
+// Short, Long, AutoInc, Logical, Number, Currency, BCD, Bytes, Date, Time
+// and Timestamp. Unsupported layouts and kinds return ErrUnsupported.
+// Reading works as usual.
+//
+// Insert writes records for the supported kinds (BCD fields are rejected
+// for any value; see Insert). Update replaces a record in place (a table
+// with a BCD field rejects it; see Update), and Delete removes one: a
+// delete never re-encodes a stored field, so it is accepted for every kind
+// this release takes, BCD included (see their documentation).
+func WithWrite() Option {
+	return func(c *openConfig) { c.write = true }
+}
+
 // Table is an open Paradox table. A Table is safe to share between
 // goroutines. Copying a Table value shares the same underlying resources;
 // closing it through any copy or reference ends access for all of them.
@@ -67,14 +96,20 @@ type Table struct {
 	// names is the decoded field names in on-disk order, resolved once in
 	// Open so that Read does not re-decode or re-check them per record.
 	names []string
+	// namesCodec decodes names (field names and the table name) with the
+	// code page selected for names in Open.
+	namesCodec codec
 	// data decodes Alpha values and Memo (MemoBLOB) text.
 	data codec
 	// blob reads external BLOB/Memo values. Shared behind a pointer so a
 	// copied Table shares the same MB file.
 	blob *blobStore
+	// write is set when Open was called with WithWrite.
+	write bool
 }
 
-// Open opens the Paradox table at path for reading. The file must exist and
+// Open opens the Paradox table at path. By default the file is opened
+// read-only; WithWrite opens it for writing. The file must exist and
 // contain a valid table header. The path must not contain a NUL byte.
 // The file must remain unchanged while open. Its size is captured at Open.
 //
@@ -87,11 +122,14 @@ type Table struct {
 // Open returns an error that satisfies errors.Is for:
 //   - fs.ErrInvalid when the path is empty, contains a NUL byte, or an option is nil;
 //   - fs.ErrNotExist when the file is missing;
+//   - fs.ErrPermission when WithWrite names a file the OS denies for writing;
 //   - ErrOpen for a short or inconsistent header, a file rejected by pxlib,
 //     or duplicate decoded field names;
 //   - ErrUnknownEncoding when an option names an unsupported encoding;
 //   - ErrUndecodable when a field name contains a byte the selected code
-//     page does not map.
+//     page does not map;
+//   - ErrUnsupported when WithWrite finds an unsupported table header,
+//     field kind, field width, decimal scale, or record size.
 func Open(path string, opts ...Option) (*Table, error) {
 	cfg := &openConfig{}
 	for i, opt := range opts {
@@ -123,7 +161,13 @@ func Open(path string, opts ...Option) (*Table, error) {
 		}
 	}
 
-	nt, err := native.OpenTable(path)
+	var nt *native.Table
+	var err error
+	if cfg.write {
+		nt, err = native.OpenTableForWrite(path)
+	} else {
+		nt, err = native.OpenTable(path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +204,22 @@ func Open(path string, opts ...Option) (*Table, error) {
 		names[i] = name
 	}
 
+	if cfg.write {
+		remaining, err := nt.WriteRecordSize()
+		if err != nil {
+			return fail(err)
+		}
+		for i, f := range fields {
+			if !writableField(f.Kind, f.Size, f.Scale) || f.Size > remaining {
+				return fail(fmt.Errorf("field %q has unsupported layout (%s, size %d, scale %d): %w", names[i], f.Kind, f.Size, f.Scale, ErrUnsupported))
+			}
+			remaining -= f.Size
+		}
+		if remaining != 0 {
+			return fail(fmt.Errorf("field widths do not match record size: %w", ErrUnsupported))
+		}
+	}
+
 	var blobs *blobStore
 	for _, field := range fields {
 		if field.Kind == KindMemoBLOB || field.Kind == KindBLOB {
@@ -170,7 +230,7 @@ func Open(path string, opts ...Option) (*Table, error) {
 			break
 		}
 	}
-	return &Table{t: nt, names: names, data: data, blob: blobs}, nil
+	return &Table{t: nt, names: names, namesCodec: nameCodec, data: data, blob: blobs, write: cfg.write}, nil
 }
 
 // Count returns the number of records in the table.
@@ -194,7 +254,13 @@ func (t *Table) Count() (int, error) {
 //   - fs.ErrNotExist means an external value needs a missing MB file.
 //   - ErrUnsupported indicates an unsupported field type or MB layout.
 //   - ErrUndecodable means a text value contains an unmapped byte.
+//   - ErrAlphaNUL means an Alpha value holds a NUL byte followed by data
+//     within the field width (embedded by a foreign writer); it is
+//     reported instead of being silently truncated.
 //   - ErrClosed means the table has been closed.
+//
+// Any other error carries the reason pxlib recorded for this specific
+// failed call, not an earlier failure of the table.
 func (t *Table) Read(index int) (Row, error) {
 	if t == nil || t.t == nil {
 		return Row{}, ErrClosed
@@ -218,6 +284,10 @@ func (t *Table) Read(index int) (Row, error) {
 
 // Close releases the table's resources, including the MB file if it was
 // opened. A second Close returns nil.
+//
+// Close returns an error when a pending record (see Insert and Update,
+// ErrWriteFlush) could not be written to the file at close; that record
+// is lost. Use errors.Is to identify ErrCloseFlush.
 //
 // Operations after Close return ErrClosed.
 func (t *Table) Close() error {

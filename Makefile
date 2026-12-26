@@ -3,13 +3,27 @@ GO ?= go
 CMAKE ?= cmake
 MAIN ?= ./cmd/pxprobe
 NAME ?= pxprobe
-HOST_OS := $(shell $(GO) env GOHOSTOS)
-HOST_ARCH := $(shell $(GO) env GOHOSTARCH)
+# The host queries run while Make is parsing, before build/app.sh is started.
+APP_QUERY_ENV :=
+ifneq ($(filter app check-app,$(MAKECMDGOALS)),)
+APP_QUERY_ENV := GOTOOLCHAIN=local GOPROXY=off GONOPROXY=none GOVCS='*:off' GOWORK=off
+endif
+HOST_OS := $(shell $(APP_QUERY_ENV) $(GO) env GOHOSTOS)
+HOST_ARCH := $(shell $(APP_QUERY_ENV) $(GO) env GOHOSTARCH)
 TARGET_OS ?= $(HOST_OS)
 TARGET_ARCH ?= $(HOST_ARCH)
 TARGET := $(TARGET_OS)-$(TARGET_ARCH)
+# `make app` accepts MODE optionally: an unset MODE means "build both modes".
+MODE_APP :=
+ifneq ($(filter app,$(MAKECMDGOALS)),)
+ifeq ($(origin MODE),undefined)
+MODE_APP := both
+else
+MODE_APP := $(MODE)
+endif
+endif
 MODE ?= static
-DIR := $(CURDIR)/.build/$(TARGET)/$(MODE)
+PX_BUILD_DIR := $(CURDIR)/.build/$(TARGET)/$(MODE)
 OUT := $(CURDIR)/dist/$(TARGET)/$(MODE)
 ARCHIVE := $(CURDIR)/.build/pxlib_0.6.10.orig.tar.xz
 URL := https://deb.debian.org/debian/pool/main/p/pxlib/pxlib_0.6.10.orig.tar.xz
@@ -42,27 +56,28 @@ else ifeq ($(MODE),dynamic)
   TAGS := px_make
   ifeq ($(TARGET_OS),linux)
     LINK += -extldflags=-Wl,-rpath,$$ORIGIN
-    RUN_ENV := LD_LIBRARY_PATH="$(DIR)/lib"
+    RUN_ENV := LD_LIBRARY_PATH="$(PX_BUILD_DIR)/lib"
   else ifeq ($(TARGET_OS),darwin)
     LINK += -extldflags=-Wl,-rpath,@loader_path
-    RUN_ENV := DYLD_LIBRARY_PATH="$(DIR)/lib"
+    RUN_ENV := DYLD_LIBRARY_PATH="$(PX_BUILD_DIR)/lib"
   else
-    RUN_ENV := PATH="$(DIR)/lib:$$PATH"
+    RUN_ENV := PATH="$(PX_BUILD_DIR)/lib:$$PATH"
     CPP_PX := -DPXLIB_DLL
   endif
 else
   $(error MODE must be static or dynamic)
 endif
 ENV_GO = CGO_ENABLED=1 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) CC="$(CC)" \
-         CGO_CPPFLAGS="-I$(DIR)/include $(CPP_PX)" CGO_LDFLAGS="-L$(DIR)/lib"
+         CGO_CPPFLAGS="-I$(PX_BUILD_DIR)/include $(CPP_PX)" CGO_LDFLAGS="-L$(PX_BUILD_DIR)/lib"
 BIN := $(OUT)/$(NAME)$(EXT)
 
 .PHONY: help static dynamic windows-static windows-dynamic test test-static test-dynamic \
-        native build check check-static check-dynamic verify vet race run-tests check-consumer
+        native build check check-static check-dynamic verify vet race run-tests check-consumer app check-app
 help:
 	@echo 'make static | dynamic | windows-static | windows-dynamic'
+	@echo 'make app DIR=/path/to/application [MODE=static|dynamic] (build an external Go module)'
 	@echo 'make test | test-static | test-dynamic | check | race MODE=static'
-	@echo 'make check-consumer (external module, both modes)'
+	@echo 'make check-consumer | check-app (external module, both modes)'
 	@echo 'make verify MODE=static TARGET_OS=windows TARGET_ARCH=amd64'
 	@echo 'Override MAIN=./cmd/myapp NAME=myapp to build your own executable.'
 
@@ -78,24 +93,38 @@ windows-static windows-dynamic: $(ARCHIVE)
 	@$(MAKE) TARGET_OS=windows TARGET_ARCH=amd64 CC=$(MINGW)-gcc MODE=$(@:windows-%=%) verify
 
 native: $(ARCHIVE)
-	$(CMAKE) -S build/pxlib -B "$(DIR)" -G "Unix Makefiles" \
+	$(CMAKE) -S build/pxlib -B "$(PX_BUILD_DIR)" -G "Unix Makefiles" \
 	  -DARCHIVE="$(ARCHIVE)" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$(CC)" \
 	  -DBUILD_SHARED_LIBS=$(SHARED) $(CMAKE_TARGET)
-	+$(CMAKE) --build "$(DIR)" --target px
+	+$(CMAKE) --build "$(PX_BUILD_DIR)" --target px
 # Only a host build can supply the native fallback for the IDE.
 ifeq ($(TARGET),$(HOST_OS)-$(HOST_ARCH))
 	@mkdir -p "$(CURDIR)/.build/include" "$(CURDIR)/.build/lib" "$(CURDIR)/internal/native/include"
-	cp "$(DIR)/include/"*.h "$(CURDIR)/.build/include/"
-	cp "$(DIR)/include/paradox.h" "$(CURDIR)/internal/native/include/paradox.h"
-	cp "$(DIR)/lib/"* "$(CURDIR)/.build/lib/"
+	cp "$(PX_BUILD_DIR)/include/"*.h "$(CURDIR)/.build/include/"
+	cp "$(PX_BUILD_DIR)/include/paradox.h" "$(CURDIR)/internal/native/include/paradox.h"
+	cp "$(PX_BUILD_DIR)/lib/"* "$(CURDIR)/.build/lib/"
 endif
 
 build: native
 	@mkdir -p "$(OUT)"
 	$(ENV_GO) $(GO) build -trimpath -tags='$(TAGS)' -ldflags='$(LINK)' -o "$(BIN)" "$(MAIN)"
 ifeq ($(MODE),dynamic)
-	cp "$(DIR)/lib/$(SO)" "$(OUT)/"
+	cp "$(PX_BUILD_DIR)/lib/$(SO)" "$(OUT)/"
 endif
+
+# Build an external Go application: DIR is the root of the consumer module
+# (package main). MODE is optional: unset builds both static and dynamic.
+# Outputs: dist/<os>-<arch>/app/static/app and dist/<os>-<arch>/app/dynamic/app
+# (with the matching pxlib library next to the dynamic executable).
+app:
+	@sh build/app.sh --repo "$(CURDIR)" --dir "$(DIR)" --mode "$(MODE_APP)" \
+	  --target-os "$(TARGET_OS)" --target-arch "$(TARGET_ARCH)" \
+	  --cc "$(CC)" --objdump "$(OBJDUMP)"
+
+# Reproducible in-repo test for `make app` using a copy of consumer/ outside
+# the checkout. All work products are retained (no cleanup).
+check-app:
+	@sh build/check-app.sh "$(CURDIR)"
 
 verify: build
 	@OBJDUMP="$(OBJDUMP)" sh build/check-link.sh "$(TARGET_OS)" "$(MODE)" "$(BIN)" "$(SO)"

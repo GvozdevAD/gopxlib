@@ -38,6 +38,15 @@ jobs:
       - name: External consumer module, static and dynamic
         run: make check-consumer
 
+      - name: Verify the external app and reject stale binaries after a failed build
+        run: |
+          make check-app
+          if make check-app CC="$RUNNER_TEMP/s10b-absent-compiler" > "$RUNNER_TEMP/s10b-negative.log" 2>&1; then
+            echo "check-app accepted a failed build" >&2
+            exit 1
+          fi
+          grep -F 'missing C compiler:' "$RUNNER_TEMP/s10b-negative.log"
+
   windows-build:
     name: Windows amd64 · MinGW cross build
     runs-on: ubuntu-latest
@@ -63,6 +72,9 @@ jobs:
 
       - name: Build dynamic Windows binary
         run: make windows-dynamic
+
+      - name: Cross-build the external consumer with make app
+        run: make app TARGET_OS=windows TARGET_ARCH=amd64 DIR="$PWD/consumer"
 
       - name: Upload Windows binaries
         uses: actions/upload-artifact@v7
@@ -145,8 +157,7 @@ jobs:
 
           $wantPeople = "fields=2 records=3`nrecord 0`nID    13`nNAME  Ada`nrecord 1`nID    87`nNAME  Boris`nrecord 2`nID    50`nNAME  Clara`n"
 
-          $base = Join-Path $env:RUNNER_TEMP "gopxlib-windows-run"
-          if (Test-Path $base) { Remove-Item -Recurse -Force $base }
+          $base = Join-Path $env:RUNNER_TEMP ("gopxlib-windows-run-" + [guid]::NewGuid().ToString("N"))
 
           $staticDir = Join-Path $base "static"
           New-Item -ItemType Directory -Force $staticDir | Out-Null
@@ -180,5 +191,27 @@ jobs:
             Assert-Run (Invoke-Limited $exe $dir @($peopleDb)) "[$label] people" 0 $wantPeople $null
             Assert-Run (Invoke-Limited $exe $dir @((Join-Path $dir "absent-table.db"))) "[$label] missing" 1 "" "absent-table[.]db.*(no such file|not exist)"
             Assert-Run (Invoke-Limited $exe $dir @($emptyDb, "extra")) "[$label] usage" 2 "" '^usage: pxprobe \[table\.db\]\r?\n$'
+          }
+          $data = Join-Path (Get-Location) "testdata"
+          $wantApp = (@(
+            "PASS people.db values"
+            "PASS empty.db count and bounds"
+            "PASS missing file error"
+            "PASS row after close"
+            "PASS attachments.db row 4 Memo and BLOB"
+            "consumer: all checks passed"
+          ) -join "`n") + "`n"
+          foreach ($mode in @("static", "dynamic")) {
+            $appDir = Join-Path $base "app-$mode"
+            New-Item -ItemType Directory -Path $appDir | Out-Null
+            $appSource = Join-Path "artifacts\app" $mode
+            Copy-Item (Join-Path $appSource "app.exe") $appDir
+            if ($mode -eq "dynamic") {
+              Copy-Item (Join-Path $appSource "px.dll") $appDir
+            } elseif (Test-Path (Join-Path $appSource "px.dll")) {
+              throw "unexpected px.dll with static app"
+            }
+            $app = Join-Path $appDir "app.exe"
+            Assert-Run (Invoke-Limited $app $appDir @($data)) "[$mode] external app" 0 $wantApp $null
           }
           Write-Host "windows-run: all checks passed"

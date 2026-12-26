@@ -27,7 +27,23 @@ type rowValue struct {
 // returns (nil, false). A Long or AutoInc field returns an int32, a Short
 // field returns an int16, a Number field returns a float64, a Logical field
 // returns a bool, and an Alpha field returns the stored string: significant
-// spaces are preserved and only the NUL padding is dropped.
+// spaces are preserved and the NUL padding at the end of the field is
+// dropped. A field filled to its full width without a NUL is a valid value
+// and returns all of its bytes. An Alpha field whose first NUL is followed
+// by a non-NUL byte within the field width (a NUL embedded in the value by
+// a foreign writer) cannot be returned without losing data: Read reports
+// it with an error satisfying errors.Is for ErrAlphaNUL instead of
+// truncating silently. gopxlib never writes such a value; Insert rejects
+// NUL bytes in Alpha.
+//
+// The Paradox integer format stores the sign in the top bit of the first
+// byte: a nonnegative value v is stored as v with that bit set, a negative
+// value as its two's complement with that bit cleared. The representable
+// range is therefore -32767..32767 (Short) and
+// -2147483647..2147483647 (Long and AutoInc). A stored all-zero field is
+// NULL. A stored 0x8000 (Short) or 0x80000000 (Long and AutoInc) is the
+// format's encoding of zero and is returned as 0 — not as NULL and not as
+// a minimal negative integer.
 //
 // A Currency field returns a float64 that preserves the stored IEEE-754
 // double; a BCD field returns a decimal string with exactly Field.Scale
@@ -36,6 +52,13 @@ type rowValue struct {
 // leading and trailing zeros. A Date field returns a time.Time at 00:00:00
 // UTC; a Time field returns a time.Duration measured from midnight; a
 // Timestamp field returns a time.Time in UTC with millisecond precision.
+//
+// A BCD field whose first byte is zero is NULL, regardless of the remaining
+// 16 bytes: pxlib 0.6.10 checks only that byte. A stored negative zero at
+// scale 0 therefore has first byte 0x00 and reads as NULL, while the same
+// value at scale > 0 reads as "-0.000…" (sign minus, all digits zero).
+// gopxlib never writes BCD fields (Insert rejects them), so this only
+// affects files written by other tools.
 //
 // A Memo returns a UTF-8 string decoded using the table's data encoding.
 // Its length includes embedded NULs, line breaks and trailing spaces.

@@ -16,6 +16,20 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "meta" {
+		if err := meta(os.Stdout, os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "insert" {
+		if err := runInsert(os.Args[2], os.Stdin); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	switch len(os.Args) {
 	case 1:
 		if _, err := fmt.Fprintln(os.Stdout, "pxlib", native.Version()); err != nil {
@@ -26,12 +40,42 @@ func main() {
 	case 2:
 	default:
 		fmt.Fprintln(os.Stderr, "usage: pxprobe [table.db]")
+		fmt.Fprintln(os.Stderr, "       pxprobe meta table.db")
+		fmt.Fprintln(os.Stderr, "       pxprobe insert table.db")
 		os.Exit(2)
 	}
 	if err := dump(os.Stdout, os.Args[1]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func meta(out io.Writer, path string) error {
+	tbl, err := gopxlib.Open(path)
+	if err != nil {
+		return err
+	}
+	defer tbl.Close()
+	m, err := tbl.Metadata()
+	if err != nil {
+		return err
+	}
+	lines := []string{
+		fmt.Sprintf("format=%d (%s)", m.FormatVersion, formatVersion(m.FormatVersion)),
+		fmt.Sprintf("codepage=%d", m.CodePage),
+		fmt.Sprintf("sortorder=%d", m.SortOrder),
+		fmt.Sprintf("encrypted=%d", map[bool]int{false: 0, true: 1}[m.Encrypted]),
+		fmt.Sprintf("name=%s", displayText(m.TableName)),
+		fmt.Sprintf("autoinc=%d", m.AutoIncCounter),
+		fmt.Sprintf("records=%d", m.NumRecords),
+		fmt.Sprintf("fields=%d", m.NumFields),
+	}
+	for _, l := range lines {
+		if _, err := fmt.Fprintln(out, l); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func dump(out io.Writer, path string) error {
@@ -80,6 +124,23 @@ func dump(out io.Writer, path string) error {
 		i++
 	}
 	return nil
+}
+
+// formatVersion maps the header format (tenths) to the Paradox release
+// it denotes; values without a known release are reported as Unknown.
+func formatVersion(v int) string {
+	switch v {
+	case 35:
+		return "Paradox 3.5"
+	case 40:
+		return "Paradox 4.0"
+	case 50:
+		return "Paradox 5.0"
+	case 70:
+		return "Paradox 7.0"
+	default:
+		return "Unknown"
+	}
 }
 
 func formatValue(kind gopxlib.Kind, v any) string {

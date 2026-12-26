@@ -57,6 +57,29 @@ func (c codec) decode(raw string) (string, error) {
 	return out.String(), nil
 }
 
+// encode turns a UTF-8 string into the code page bytes. A rune outside
+// the code page repertoire fails with ErrUndecodable: writing a
+// replacement byte would corrupt the value silently.
+func (c codec) encode(s string) ([]byte, error) {
+	if c.asciiOnly {
+		for _, r := range s {
+			if r >= utf8.RuneSelf {
+				return nil, fmt.Errorf("rune %U with unknown code page: %w", r, ErrUndecodable)
+			}
+		}
+		return []byte(s), nil
+	}
+	out := make([]byte, 0, len(s))
+	for _, r := range s {
+		b, ok := c.m.EncodeRune(r)
+		if !ok {
+			return nil, fmt.Errorf("rune %U is not mapped by %s: %w", r, c.name, ErrUndecodable)
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
 // nameByCode resolves an explicit encoding name (case-insensitive, dashes,
 // underscores, and spaces ignored) to a codec. The aliases cover the
 // spellings users actually type.
